@@ -320,7 +320,7 @@ describe('overlayBus & /pc/live endpoints', () => {
     const matched = matchRoutineTrigger(db, 'Hey Mochi, run my morning setup routine!');
     expect(matched?.name).toBe('morning setup');
 
-    const res = await runSavedRoutine({ routine: matched!, source: 'voice' });
+    const res = await runSavedRoutine({ routine: matched!, source: 'voice', adapter: {} as never });
     expect(res.ok).toBe(true);
     expect(res.status).toBe('executed');
     expect(res.message).toContain('Ran "morning setup"');

@@ -9,7 +9,7 @@ describe('Notes, Ideas, Tasks & Routines HTTP CRUD', () => {
   const auth = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
   const db = openDb(':memory:');
   const app = createApp(
-    { db, chat: async () => ({ role: 'assistant', content: 'ok' }) },
+    { db, chat: async () => ({ role: 'assistant', content: 'ok' }), pcAdapter: {} as never },
     { deviceToken: TOKEN, corsOrigin: '*', ollamaUrl: 'http://127.0.0.1:9', model: 'qwen3:14b' },
   );
   let base = '';
