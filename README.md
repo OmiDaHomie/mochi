@@ -2,6 +2,18 @@
 
 **Everything stays home.** Mochi is a 100% local personal AI assistant for Windows + PWA powered by [Ollama](https://ollama.com). Chat, tool calling, memory, reminders, goals, browser automation, voice input/output, and Windows PC control all run on your own machine with zero cloud LLM calls and zero telemetry.
 
+## Meet the 9 Flavour Themes
+
+Every theme switches both the app palette and Mochi's matching claymorphic sprite automatically:
+
+| Kinako | Pistachio | Chocolate |
+| :---: | :---: | :---: |
+| <img src="public/mochi-kinako.jpg" width="140" alt="Kinako Mochi" /> | <img src="public/mochi-pistachio.jpg" width="140" alt="Pistachio Mochi" /> | <img src="public/mochi-chocolate.jpg" width="140" alt="Chocolate Mochi" /> |
+| **Crème Brûlée** | **Midnight** | **Strawberry** |
+| <img src="public/mochi-creme-brulee.jpg" width="140" alt="Crème Brûlée Mochi" /> | <img src="public/mochi-midnight.jpg" width="140" alt="Midnight Mochi" /> | <img src="public/mochi-strawberry.jpg" width="140" alt="Strawberry Mochi" /> |
+| **Matcha** | **Taro** | **Sesame** |
+| <img src="public/mochi-matcha.jpg" width="140" alt="Matcha Mochi" /> | <img src="public/mochi-taro.jpg" width="140" alt="Taro Mochi" /> | <img src="public/mochi-sesame.jpg" width="140" alt="Sesame Mochi" /> |
+
 ## Key Features
 
 - **Kinako Hearth UI (PWA + Desktop):** Unified chat, SQLite-backed **Notes & Ideas** (with `All / Notes / Ideas` filter, tags, pin, promote to task, Undo delete) and **Tasks** (quick-add, priority, due date, inline edit, Undo delete), **`Ctrl+K` Command Palette**, 8 structured card renderers, and **9 flavour themes with matching claymorphic Mochi sprites** (`Kinako`, `Pistachio`, `Chocolate`, `Crème Brûlée`, `Midnight`, `Strawberry`, `Matcha`, `Taro`, `Sesame`).
