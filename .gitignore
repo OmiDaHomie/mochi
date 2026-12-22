@@ -1,0 +1,30 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+graphify-out/
+voice/__pycache__/
+*.pyc
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.device-token*
+credentials.json
+token.json
+*.pem
+*.key
+
+# Runtime databases, logs & personal state
+*.db
+*.db-*
+mochi-memory*.json
+server/logs/
+server/workspace/
+server/memory/USER.md
+server/memory/MEMORY.md
+desktop/window-prefs.json
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

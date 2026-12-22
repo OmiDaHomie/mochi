@@ -1,0 +1,17 @@
+# Optional 100% local voice dependencies for Mochi Voice Daemon.
+# Core --check, --once, local Windows SAPI TTS, and unit tests require ZERO extra packages.
+
+# Local offline speech-to-text (Whisper on CPU/GPU)
+faster-whisper>=1.0.0
+
+# Local microphone capture + audio frame math
+sounddevice>=0.4.6
+numpy>=1.26.0
+
+# Global hotkeys (Ctrl+Shift+Space push-to-talk, Ctrl+Shift+K Kill Switch, Ctrl+Shift+M mute)
+pynput>=1.7.7
+
+# Optional local wake-word engine.
+# Note: openwakeword may not publish prebuilt wheels for Python 3.14 on Windows.
+# When unavailable, voice_daemon.py automatically falls back to push-to-talk.
+# openwakeword>=0.6.0

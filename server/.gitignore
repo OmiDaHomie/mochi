@@ -1,0 +1,16 @@
+node_modules/
+*.db
+*.db-*
+.env
+.env.*
+!.env.example
+.device-token*
+credentials.json
+token.json
+*.pem
+*.key
+mochi-memory*.json
+logs/
+workspace/
+memory/USER.md
+memory/MEMORY.md

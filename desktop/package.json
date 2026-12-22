@@ -1,0 +1,13 @@
+{
+  "name": "mochi-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mochi native Windows desktop app",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^45.8.1"
+  }
+}

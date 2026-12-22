@@ -1,0 +1,412 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Mochi Overlay</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100vw;
+        height: 100vh;
+        background: transparent;
+        overflow: hidden;
+        pointer-events: none;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      }
+      #layer {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+      }
+      #arrowLayer {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        pointer-events: none;
+      }
+      .live-frame {
+        position: fixed;
+        inset: 0;
+        border: 2px solid rgba(217, 131, 92, 0.5);
+        box-shadow: inset 0 0 18px rgba(217, 131, 92, 0.16);
+        pointer-events: none;
+        opacity: 0;
+        transition: opacity 0.2s ease;
+      }
+      .live-frame.active {
+        opacity: 1;
+      }
+      .live-badge {
+        position: fixed;
+        top: 14px;
+        right: 16px;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        background: rgba(26, 21, 18, 0.9);
+        color: #f1e7d4;
+        border: 1px solid rgba(217, 131, 92, 0.55);
+        border-radius: 999px;
+        padding: 5px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+      }
+      .live-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background: #d9835c;
+        box-shadow: 0 0 8px #d9835c;
+      }
+      .mochi-ring {
+        position: fixed;
+        border: 2.5px solid #d9835c;
+        border-radius: 14px;
+        box-shadow:
+          0 0 0 2px rgba(217, 131, 92, 0.28),
+          0 0 22px rgba(217, 131, 92, 0.55),
+          inset 0 0 12px rgba(217, 131, 92, 0.18);
+        background: rgba(217, 131, 92, 0.08);
+        animation: mochiPulse 1.3s ease-in-out infinite;
+        transition: opacity 0.28s ease;
+        pointer-events: none;
+      }
+      .mochi-step-badge {
+        position: absolute;
+        top: -12px;
+        left: -12px;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        background: #d9835c;
+        color: #1a1512;
+        font-size: 12px;
+        font-weight: 800;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45);
+      }
+      .mochi-pill {
+        position: fixed;
+        background: #f1e7d4;
+        color: #2a2219;
+        border: 1.5px solid #d9835c;
+        border-radius: 999px;
+        padding: 5px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.25;
+        white-space: nowrap;
+        max-width: 320px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+        transition: opacity 0.28s ease;
+        pointer-events: none;
+      }
+      .mochi-subtitle {
+        position: fixed;
+        bottom: 42px;
+        left: 50%;
+        transform: translateX(-50%);
+        background: rgba(26, 21, 18, 0.9);
+        color: #f1e7d4;
+        border: 1px solid rgba(217, 131, 92, 0.45);
+        border-radius: 999px;
+        padding: 7px 18px;
+        font-size: 14px;
+        font-weight: 500;
+        max-width: 72vw;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        opacity: 0;
+        transition: opacity 0.2s ease;
+        pointer-events: none;
+      }
+      .mochi-subtitle.visible {
+        opacity: 1;
+      }
+      .mochi-cursor {
+        position: fixed;
+        top: 0;
+        left: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        pointer-events: none;
+        opacity: 0;
+        transition:
+          transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+          opacity 0.24s ease;
+        z-index: 20;
+      }
+      .mochi-cursor.visible {
+        opacity: 1;
+      }
+      .mochi-cursor-dot {
+        width: 14px;
+        height: 14px;
+        border-radius: 999px;
+        background: #d9835c;
+        border: 2px solid #f1e7d4;
+        box-shadow: 0 0 14px rgba(217, 131, 92, 0.85);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 10px;
+        font-weight: 800;
+        color: #1a1512;
+      }
+      .mochi-cursor.state-click .mochi-cursor-dot {
+        animation: cursorClickPulse 0.45s ease-out 2;
+      }
+      .mochi-cursor.state-typing .mochi-cursor-dot {
+        width: 4px;
+        height: 18px;
+        border-radius: 2px;
+        animation: cursorBlink 0.7s step-end infinite;
+      }
+      .mochi-cursor.state-select .mochi-cursor-dot {
+        background: #f6d59e;
+        border-color: #d9835c;
+        transform: scale(1.25);
+      }
+      .mochi-cursor.state-uncertain .mochi-cursor-dot {
+        width: 18px;
+        height: 18px;
+        background: #f6d59e;
+        color: #1a1512;
+      }
+      .mochi-cursor-tag {
+        background: rgba(26, 21, 18, 0.92);
+        color: #f1e7d4;
+        border: 1px solid #d9835c;
+        border-radius: 999px;
+        padding: 3px 10px;
+        font-size: 12px;
+        font-weight: 600;
+        white-space: nowrap;
+        max-width: 240px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      @keyframes cursorClickPulse {
+        0% { transform: scale(1); box-shadow: 0 0 0 0 rgba(217, 131, 92, 0.85); }
+        100% { transform: scale(1.3); box-shadow: 0 0 0 14px rgba(217, 131, 92, 0); }
+      }
+      @keyframes cursorBlink {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.25; }
+      }
+      @keyframes mochiPulse {
+        0%,
+        100% {
+          transform: scale(1);
+          box-shadow:
+            0 0 0 2px rgba(217, 131, 92, 0.28),
+            0 0 20px rgba(217, 131, 92, 0.55);
+        }
+        50% {
+          transform: scale(1.035);
+          box-shadow:
+            0 0 0 5px rgba(217, 131, 92, 0.18),
+            0 0 28px rgba(217, 131, 92, 0.78);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="liveFrame" class="live-frame">
+      <div id="liveBadge" class="live-badge"><span class="live-dot"></span>Mochi Live &bull; Reading Screen</div>
+    </div>
+    <svg id="arrowLayer" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <marker id="mochiArrowHead" markerWidth="10" markerHeight="7" refX="8" refY="3.5" orient="auto">
+          <polygon points="0 0, 10 3.5, 0 7" fill="#d9835c" />
+        </marker>
+      </defs>
+    </svg>
+    <div id="layer"></div>
+    <div id="subtitleBar" class="mochi-subtitle"></div>
+    <div id="ghostCursor" class="mochi-cursor">
+      <span id="ghostCursorDot" class="mochi-cursor-dot"></span>
+      <span id="ghostCursorTag" class="mochi-cursor-tag">Mochi</span>
+    </div>
+    <script>
+      const layer = document.getElementById('layer');
+      const arrowLayer = document.getElementById('arrowLayer');
+      const liveFrame = document.getElementById('liveFrame');
+      const liveBadge = document.getElementById('liveBadge');
+      const subtitleBar = document.getElementById('subtitleBar');
+      const ghostCursor = document.getElementById('ghostCursor');
+      const ghostCursorDot = document.getElementById('ghostCursorDot');
+      const ghostCursorTag = document.getElementById('ghostCursorTag');
+      let ghostTimer = null;
+      let subtitleTimer = null;
+
+      function clamp(val, min, max) {
+        return Math.max(min, Math.min(max, val));
+      }
+
+      function trimLayer(maxNodes = 10) {
+        while (layer.children.length > maxNodes) {
+          layer.firstElementChild.remove();
+        }
+      }
+
+      function scheduleRemove(nodes, durationMs) {
+        const ms = Number(durationMs) > 0 ? Number(durationMs) : 4500;
+        setTimeout(() => {
+          for (const n of nodes) n.style.opacity = '0';
+          setTimeout(() => {
+            for (const n of nodes) n.remove();
+          }, 300);
+        }, ms);
+      }
+
+      function applyCursorState(state) {
+        ghostCursor.classList.remove('state-glide', 'state-click', 'state-typing', 'state-select', 'state-uncertain');
+        ghostCursorDot.textContent = '';
+        if (state === 'click') ghostCursor.classList.add('state-click');
+        else if (state === 'typing') ghostCursor.classList.add('state-typing');
+        else if (state === 'select') ghostCursor.classList.add('state-select');
+        else if (state === 'uncertain') {
+          ghostCursor.classList.add('state-uncertain');
+          ghostCursorDot.textContent = '?';
+        } else {
+          ghostCursor.classList.add('state-glide');
+        }
+      }
+
+      window.__mochiOverlay = function (ev) {
+        if (!ev || typeof ev !== 'object') return;
+        if (ev.kind === 'live_mode') {
+          liveFrame.classList.toggle('active', Boolean(ev.active));
+          if (!ev.active) ghostCursor.classList.remove('visible');
+          return;
+        }
+        if (ev.kind === 'suspended') {
+          liveBadge.textContent = ev.suspended ? `Mochi Live · Suspended (${ev.reason || 'locked'})` : 'Mochi Live · Reading Screen';
+          if (ev.suspended) {
+            ghostCursor.classList.remove('visible');
+            subtitleBar.classList.remove('visible');
+          }
+          return;
+        }
+        if (ev.kind === 'clear') {
+          layer.innerHTML = '';
+          const defs = arrowLayer.querySelector('defs');
+          arrowLayer.innerHTML = '';
+          if (defs) arrowLayer.appendChild(defs);
+          liveFrame.classList.remove('active');
+          ghostCursor.classList.remove('visible');
+          subtitleBar.classList.remove('visible');
+          if (ghostTimer) clearTimeout(ghostTimer);
+          if (subtitleTimer) clearTimeout(subtitleTimer);
+          return;
+        }
+        if (ev.kind === 'subtitle' && typeof ev.subtitle === 'string') {
+          subtitleBar.textContent = ev.subtitle;
+          subtitleBar.classList.toggle('visible', Boolean(ev.subtitle));
+          if (subtitleTimer) clearTimeout(subtitleTimer);
+          if (ev.subtitle) {
+            subtitleTimer = setTimeout(() => subtitleBar.classList.remove('visible'), Number(ev.durationMs) || 4000);
+          }
+          return;
+        }
+
+        const vw = window.innerWidth || 1920;
+        const vh = window.innerHeight || 1080;
+
+        if (ev.kind === 'cursor' && typeof ev.x === 'number' && typeof ev.y === 'number') {
+          if (ev.cursorState === 'hidden') {
+            ghostCursor.classList.remove('visible');
+            return;
+          }
+          const cx = clamp(Math.round(ev.x - 7), 4, vw - 24);
+          const cy = clamp(Math.round(ev.y - 7), 4, vh - 24);
+          applyCursorState(ev.cursorState || 'glide');
+          ghostCursor.style.transform = `translate3d(${cx}px, ${cy}px, 0)`;
+          ghostCursorTag.textContent = ev.label ? `Mochi · ${ev.label}` : 'Mochi';
+          ghostCursor.classList.add('visible');
+          if (ghostTimer) clearTimeout(ghostTimer);
+          ghostTimer = setTimeout(() => ghostCursor.classList.remove('visible'), Number(ev.durationMs) || 3000);
+          return;
+        }
+
+        if (ev.kind === 'arrow' && typeof ev.x === 'number' && typeof ev.y === 'number' && typeof ev.toX === 'number' && typeof ev.toY === 'number') {
+          const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+          line.setAttribute('x1', String(Math.round(ev.x)));
+          line.setAttribute('y1', String(Math.round(ev.y)));
+          line.setAttribute('x2', String(Math.round(ev.toX)));
+          line.setAttribute('y2', String(Math.round(ev.toY)));
+          line.setAttribute('stroke', '#d9835c');
+          line.setAttribute('stroke-width', '3');
+          line.setAttribute('stroke-dasharray', '6 4');
+          line.setAttribute('marker-end', 'url(#mochiArrowHead)');
+          arrowLayer.appendChild(line);
+          setTimeout(() => line.remove(), Number(ev.durationMs) || 4000);
+          return;
+        }
+
+        if ((ev.kind === 'ring' || ev.kind === 'guide_step') && typeof ev.x === 'number' && typeof ev.y === 'number') {
+          const w = Math.max(28, Number(ev.width) || 80);
+          const h = Math.max(24, Number(ev.height) || 44);
+          const left = clamp(Math.round(ev.x - w / 2), 4, vw - w - 4);
+          const top = clamp(Math.round(ev.y - h / 2), 4, vh - h - 4);
+
+          const ring = document.createElement('div');
+          ring.className = 'mochi-ring';
+          ring.style.left = left + 'px';
+          ring.style.top = top + 'px';
+          ring.style.width = w + 'px';
+          ring.style.height = h + 'px';
+          if (typeof ev.stepNumber === 'number' && ev.stepNumber > 0) {
+            const badge = document.createElement('div');
+            badge.className = 'mochi-step-badge';
+            badge.textContent = String(ev.stepNumber);
+            ring.appendChild(badge);
+          }
+          layer.appendChild(ring);
+
+          const nodes = [ring];
+          if (ev.label) {
+            const pill = document.createElement('div');
+            pill.className = 'mochi-pill';
+            pill.textContent = String(ev.label);
+            const pillTop = top > 40 ? top - 34 : top + h + 8;
+            pill.style.left = clamp(left, 8, vw - 220) + 'px';
+            pill.style.top = clamp(pillTop, 8, vh - 36) + 'px';
+            layer.appendChild(pill);
+            nodes.push(pill);
+          }
+          scheduleRemove(nodes, ev.durationMs);
+          trimLayer(10);
+          return;
+        }
+
+        if (ev.kind === 'note' && typeof ev.x === 'number' && typeof ev.y === 'number' && ev.label) {
+          const pill = document.createElement('div');
+          pill.className = 'mochi-pill';
+          pill.textContent = String(ev.label);
+          pill.style.left = clamp(Math.round(ev.x), 8, vw - 240) + 'px';
+          pill.style.top = clamp(Math.round(ev.y), 8, vh - 36) + 'px';
+          layer.appendChild(pill);
+          scheduleRemove([pill], ev.durationMs);
+          trimLayer(10);
+        }
+      };
+
+      window.addEventListener('message', (e) => {
+        window.__mochiOverlay(e.data);
+      });
+    </script>
+  </body>
+</html>

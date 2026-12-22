@@ -1,0 +1,290 @@
+import { execFile } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult } from './platform.ts';
+import { isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
+
+const execFileAsync = promisify(execFile);
+
+/** Runs a fixed PowerShell script with untrusted values passed ONLY via env vars (never interpolated). */
+async function runPs(script: string, extraEnv: Record<string, string> = {}): Promise<string> {
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    {
+      timeout: 10_000,
+      windowsHide: true,
+      env: { ...process.env, ...extraEnv },
+    },
+  );
+  return stdout.trim();
+}
+
+function normalizeSafeUrl(raw: string): string {
+  const trimmed = raw.trim();
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withProto);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only http and https URLs are allowed.');
+  }
+  return parsed.toString();
+}
+
+const MEDIA_VK: Record<MediaAction, number> = {
+  play_pause: 0xb3,
+  next: 0xb0,
+  previous: 0xb1,
+  volume_up: 0xaf,
+  volume_down: 0xae,
+  mute: 0xad,
+};
+
+export class WindowsPlatformAdapter implements PlatformAdapter {
+  readonly os = 'windows' as const;
+
+  async openApp(name: string) {
+    const spec = resolveAppSpec(name);
+    const script = `
+$target = $env:MOCHI_APP
+$friendly = $env:MOCHI_FRIENDLY
+$candidates = @(
+  $target,
+  "$env:ProgramFiles\\Google\\Chrome\\Application\\$target.exe",
+  "\${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\$target.exe",
+  "$env:LOCALAPPDATA\\Google\\Chrome\\Application\\$target.exe",
+  "$env:ProgramFiles\\Mozilla Firefox\\$target.exe",
+  "$env:LOCALAPPDATA\\Programs\\Microsoft VS Code\\Code.exe",
+  "$env:APPDATA\\Spotify\\Spotify.exe"
+)
+$found = $null
+foreach ($c in $candidates) {
+  if ($c -and (Test-Path $c)) { $found = $c; break }
+}
+if ($found) {
+  Start-Process -FilePath $found
+  exit 0
+}
+if (Get-Command $target -ErrorAction SilentlyContinue) {
+  Start-Process -FilePath $target
+  exit 0
+}
+$startApp = Get-StartApps | Where-Object { $_.Name -like "*$friendly*" -or $_.Name -like "*$target*" } | Select-Object -First 1
+if ($startApp) {
+  Start-Process "shell:AppsFolder\\$($startApp.AppID)"
+  exit 0
+}
+throw "Could not find installed application '$friendly'."
+`;
+    await runPs(script, { MOCHI_APP: spec.winLaunch, MOCHI_FRIENDLY: spec.friendly });
+    return { ok: true, resolved: spec.friendly, message: `Opened ${spec.friendly}.` };
+  }
+
+  async closeApp(name: string) {
+    const spec = resolveAppSpec(name);
+    const script = `
+$proc = $env:MOCHI_PROC
+$friendly = $env:MOCHI_FRIENDLY
+$byName = Get-Process -Name $proc -ErrorAction SilentlyContinue
+if ($byName) {
+  $byName | Stop-Process -ErrorAction Stop
+  exit 0
+}
+$byTitle = Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle -like "*$friendly*" }
+if ($byTitle) {
+  $byTitle | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+  exit 0
+}
+throw "Could not find running app '$friendly'."
+`;
+    await runPs(script, { MOCHI_PROC: spec.winProcess, MOCHI_FRIENDLY: spec.friendly });
+    return { ok: true, resolved: spec.friendly, message: `Closed ${spec.friendly}.` };
+  }
+
+  async focusApp(name: string) {
+    const spec = resolveAppSpec(name);
+    const script = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class MochiWin {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+}
+"@
+$p = Get-Process -Name $env:MOCHI_PROC -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if (-not $p) { throw "Window not found" }
+[MochiWin]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
+[MochiWin]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+`;
+    await runPs(script, { MOCHI_PROC: spec.winProcess });
+    return { ok: true, resolved: spec.friendly, message: `Focused ${spec.friendly}.` };
+  }
+
+  async openUrl(rawUrl: string) {
+    const url = normalizeSafeUrl(rawUrl);
+    await runPs('Start-Process -FilePath $env:MOCHI_URL', { MOCHI_URL: url });
+    return { ok: true, url, message: `Opened ${url}.` };
+  }
+
+  async webSearch(query: string) {
+    const url = `https://www.google.com/search?q=${encodeURIComponent(query.trim())}`;
+    await runPs('Start-Process -FilePath $env:MOCHI_URL', { MOCHI_URL: url });
+    return { ok: true, url, message: `Searched for "${query.trim()}".` };
+  }
+
+  async typeText(text: string) {
+    const script = `
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait($env:MOCHI_TEXT)
+`;
+    // Escape SendKeys special chars so literal text is typed safely
+    const escaped = text.replace(/([+^%~(){}[\]])/g, '{$1}');
+    await runPs(script, { MOCHI_TEXT: escaped });
+    return { ok: true, message: `Typed ${text.length} characters.` };
+  }
+
+  async pressKeys(keys: string) {
+    if (isBlockedKeyCombo(keys)) {
+      throw new Error(`Blocked for safety: key combo "${keys}" is not allowed.`);
+    }
+    const script = `
+Add-Type -AssemblyName System.Windows.Forms
+[System.Windows.Forms.SendKeys]::SendWait($env:MOCHI_KEYS)
+`;
+    await runPs(script, { MOCHI_KEYS: keys });
+    return { ok: true, message: `Pressed keys: ${keys}.` };
+  }
+
+  async moveMouse(x: number, y: number) {
+    const script = `
+Add-Type @"
+using System.Runtime.InteropServices;
+public class MochiMouse {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+}
+"@
+[MochiMouse]::SetCursorPos([int]$env:MOCHI_X, [int]$env:MOCHI_Y) | Out-Null
+`;
+    await runPs(script, { MOCHI_X: String(Math.round(x)), MOCHI_Y: String(Math.round(y)) });
+    return { ok: true, message: `Moved mouse to (${Math.round(x)}, ${Math.round(y)}).` };
+  }
+
+  async click(x: number, y: number) {
+    const script = `
+Add-Type @"
+using System.Runtime.InteropServices;
+public class MochiClick {
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);
+}
+"@
+[MochiClick]::SetCursorPos([int]$env:MOCHI_X, [int]$env:MOCHI_Y) | Out-Null
+[MochiClick]::mouse_event(0x0002, 0, 0, 0, 0)
+[MochiClick]::mouse_event(0x0004, 0, 0, 0, 0)
+`;
+    await runPs(script, { MOCHI_X: String(Math.round(x)), MOCHI_Y: String(Math.round(y)) });
+    return { ok: true, message: `Clicked at (${Math.round(x)}, ${Math.round(y)}).` };
+  }
+
+  async screenshot(outputDir: string) {
+    const fgScript = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class MochiFg {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+}
+"@
+$h = [MochiFg]::GetForegroundWindow()
+if ($h -ne [IntPtr]::Zero) {
+  [uint32]$wpid = 0
+  [MochiFg]::GetWindowThreadProcessId($h, [ref]$wpid) | Out-Null
+  $p = Get-Process -Id $wpid -ErrorAction SilentlyContinue
+  if ($p) { Write-Output "$($p.ProcessName)|$($p.MainWindowTitle)" }
+}
+`;
+    const fgRaw = await runPs(fgScript).catch(() => '');
+    const [procName = '', winTitle = ''] = fgRaw.split('|');
+    if ((procName && isBlockedTarget(procName)) || (winTitle && isBlockedTarget(winTitle))) {
+      throw new Error(`Refused screenshot: active window "${procName || winTitle}" is on the protected blocklist.`);
+    }
+
+    mkdirSync(outputDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const outPath = join(outputDir, `screenshot-${stamp}.png`);
+    const script = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$bmp.Save($env:MOCHI_SHOT, [System.Drawing.Imaging.ImageFormat]::Png)
+$g.Dispose(); $bmp.Dispose()
+`;
+    await runPs(script, { MOCHI_SHOT: outPath });
+    return { ok: true, path: outPath, message: `Saved screenshot to ${outPath}.` };
+  }
+
+  async mediaControl(action: MediaAction) {
+    const vk = MEDIA_VK[action];
+    const repeats = action === 'volume_up' || action === 'volume_down' ? 4 : 1;
+    const script = `
+Add-Type @"
+using System.Runtime.InteropServices;
+public class MochiMedia {
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, int dwExtraInfo);
+}
+"@
+$vk = [byte][int]$env:MOCHI_VK
+for ($i = 0; $i -lt [int]$env:MOCHI_REP; $i++) {
+  [MochiMedia]::keybd_event($vk, 0, 0, 0)
+  [MochiMedia]::keybd_event($vk, 0, 2, 0)
+}
+`;
+    await runPs(script, { MOCHI_VK: String(vk), MOCHI_REP: String(repeats) });
+    return { ok: true, action, message: `Media action: ${action.replace('_', ' ')}.` };
+  }
+
+  async systemInfo(): Promise<SystemInfoResult> {
+    const cpus = os.cpus();
+    let batteryPercent: number | null = null;
+    try {
+      const out = await runPs(
+        '(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty EstimatedChargeRemaining)',
+      );
+      if (out && /^\d+$/.test(out)) batteryPercent = Number(out);
+    } catch {
+      batteryPercent = null;
+    }
+    return {
+      os: `${os.type()} ${os.release()}`,
+      platform: 'windows',
+      cpuModel: cpus[0]?.model ?? 'Unknown CPU',
+      cpuCores: cpus.length,
+      ramTotalGb: Number((os.totalmem() / 1024 ** 3).toFixed(1)),
+      ramFreeGb: Number((os.freemem() / 1024 ** 3).toFixed(1)),
+      batteryPercent,
+    };
+  }
+
+  async discoverInstalledApps(): Promise<string[]> {
+    try {
+      const out = await runPs(
+        'Get-StartApps | Select-Object -ExpandProperty Name | Sort-Object -Unique | Select-Object -First 80',
+      );
+      return out ? out.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+export function createPlatformAdapter(): PlatformAdapter {
+  if (process.platform === 'win32') return new WindowsPlatformAdapter();
+  // shortcut: macOS adapter stubbed so adding darwin later does not touch core router/safety
+  throw new Error(`Platform "${process.platform}" adapter is not implemented yet.`);
+}

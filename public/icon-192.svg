@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <defs>
+    <radialGradient id="mochiBody192" cx="38%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#FFFDF9" />
+      <stop offset="58%" stop-color="#F7EAE0" />
+      <stop offset="100%" stop-color="#E7CEBF" />
+    </radialGradient>
+    <filter id="mochiDrop192" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="9" stdDeviation="8" flood-color="#88624E" flood-opacity="0.22" />
+    </filter>
+  </defs>
+  <rect width="192" height="192" rx="44" fill="#FBF6F0" />
+  <g filter="url(#mochiDrop192)">
+    <path
+      d="M42 114 C42 74, 62 52, 96 52 C130 52, 150 74, 150 114 C150 138, 130 148, 96 148 C62 148, 42 138, 42 114 Z"
+      fill="url(#mochiBody192)"
+    />
+    <ellipse cx="76" cy="76" rx="18" ry="9" fill="#FFFFFF" opacity="0.65" transform="rotate(-16 76 76)" />
+    <circle cx="77" cy="104" r="6" fill="#352B27" />
+    <circle cx="115" cy="104" r="6" fill="#352B27" />
+    <circle cx="75" cy="101.8" r="2" fill="#FFFDF9" />
+    <circle cx="113" cy="101.8" r="2" fill="#FFFDF9" />
+    <ellipse cx="64" cy="116" rx="10" ry="5.5" fill="#E0685A" opacity="0.42" />
+    <ellipse cx="128" cy="116" rx="10" ry="5.5" fill="#E0685A" opacity="0.42" />
+    <path d="M87 117 Q96 125 105 117" fill="none" stroke="#352B27" stroke-width="4" stroke-linecap="round" />
+  </g>
+</svg>

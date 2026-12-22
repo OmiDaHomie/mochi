@@ -1,0 +1,698 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Mochi Live</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        overflow: hidden;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        color: #f1e7d4;
+        user-select: none;
+      }
+      .wrap {
+        width: 680px;
+        padding: 4px 6px 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }
+      .bar {
+        width: 100%;
+        height: 58px;
+        background: #1a1512;
+        border: 1px solid rgba(217, 131, 92, 0.28);
+        border-radius: 999px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 10px 0 10px;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+        -webkit-app-region: drag;
+      }
+      .no-drag {
+        -webkit-app-region: no-drag;
+      }
+      .avatar-wrap {
+        position: relative;
+        width: 36px;
+        height: 36px;
+        flex-shrink: 0;
+      }
+      .avatar {
+        width: 36px;
+        height: 36px;
+        border-radius: 999px;
+        object-fit: cover;
+        border: 1.5px solid rgba(217, 131, 92, 0.5);
+      }
+      .pulse-dot {
+        position: absolute;
+        right: -1px;
+        bottom: -1px;
+        width: 10px;
+        height: 10px;
+        border-radius: 999px;
+        background: #d9835c;
+        border: 2px solid #1a1512;
+        animation: dotPulse 1.6s ease-in-out infinite;
+      }
+      @keyframes dotPulse {
+        0%,
+        100% {
+          opacity: 1;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.55;
+          transform: scale(0.85);
+        }
+      }
+      .prompt-input {
+        flex: 1;
+        min-width: 0;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(241, 231, 212, 0.12);
+        border-radius: 999px;
+        color: #f1e7d4;
+        padding: 8px 14px;
+        font-size: 13.5px;
+        outline: none;
+      }
+      .prompt-input::placeholder {
+        color: rgba(241, 231, 212, 0.45);
+      }
+      .prompt-input:focus {
+        border-color: rgba(217, 131, 92, 0.65);
+      }
+      .btn {
+        border: 1px solid rgba(241, 231, 212, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f1e7d4;
+        border-radius: 999px;
+        height: 34px;
+        padding: 0 11px;
+        font-size: 12px;
+        font-weight: 600;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        cursor: pointer;
+        flex-shrink: 0;
+      }
+      .btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .btn-voice.listening {
+        background: #d9835c;
+        color: #1a1512;
+        border-color: #d9835c;
+      }
+      .btn-mode.observe {
+        background: rgba(241, 231, 212, 0.16);
+        border-color: rgba(241, 231, 212, 0.45);
+        color: #f6d59e;
+      }
+      .btn-mode.guide {
+        background: rgba(130, 180, 217, 0.18);
+        border-color: rgba(130, 180, 217, 0.45);
+        color: #b7dcf5;
+      }
+      .btn-mode.assist {
+        background: rgba(217, 131, 92, 0.16);
+        border-color: rgba(217, 131, 92, 0.45);
+        color: #f4c6ae;
+      }
+      .wave {
+        display: none;
+        align-items: center;
+        gap: 2px;
+        height: 14px;
+      }
+      .btn-voice.listening .wave {
+        display: inline-flex;
+      }
+      .wave span {
+        width: 2.5px;
+        height: 6px;
+        border-radius: 2px;
+        background: currentColor;
+        animation: waveBar 0.7s ease-in-out infinite;
+      }
+      .wave span:nth-child(2) { animation-delay: 0.15s; height: 12px; }
+      .wave span:nth-child(3) { animation-delay: 0.3s; height: 8px; }
+      @keyframes waveBar {
+        0%, 100% { transform: scaleY(0.45); }
+        50% { transform: scaleY(1.1); }
+      }
+      .btn-stop {
+        border-color: rgba(217, 131, 92, 0.4);
+        color: #f5b49b;
+      }
+      .btn-close {
+        width: 32px;
+        padding: 0;
+        font-size: 16px;
+        line-height: 1;
+      }
+      .status-pill {
+        max-width: 640px;
+        background: rgba(26, 21, 18, 0.94);
+        border: 1px solid rgba(217, 131, 92, 0.3);
+        color: #f1e7d4;
+        border-radius: 999px;
+        padding: 5px 14px;
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+        display: none;
+        align-items: center;
+        gap: 8px;
+        -webkit-app-region: no-drag;
+      }
+      .status-pill.visible {
+        display: inline-flex;
+      }
+      .status-text {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .pill-btn {
+        border: 1px solid rgba(241, 231, 212, 0.2);
+        background: rgba(255, 255, 255, 0.08);
+        color: #f1e7d4;
+        border-radius: 999px;
+        padding: 2px 10px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        flex-shrink: 0;
+        -webkit-app-region: no-drag;
+      }
+      .pill-btn:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+      .pill-btn-allow {
+        background: #d9835c;
+        border-color: #d9835c;
+        color: #1a1512;
+      }
+      .pill-btn-allow:hover {
+        background: #e39572;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="bar">
+        <div class="avatar-wrap">
+          <img class="avatar" src="../public/mochi-mascot.jpg" alt="Mochi" />
+          <span class="pulse-dot"></span>
+        </div>
+
+        <input
+          id="promptInput"
+          class="prompt-input no-drag"
+          type="text"
+          placeholder="Tell Mochi what to do on screen..."
+          autocomplete="off"
+        />
+
+        <button id="monitorBtn" class="btn no-drag" type="button" title="Switch monitor (Alt+Shift+M)">M1</button>
+        <button id="modeBtn" class="btn btn-mode assist no-drag" type="button" title="Cycle mode: Observe / Guide / Assist / Act">Assist</button>
+
+        <button id="voiceBtn" class="btn btn-voice no-drag" type="button" title="Voice command (PageDown)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+            <line x1="12" x2="12" y1="19" y2="22" />
+          </svg>
+          <span class="wave"><span></span><span></span><span></span></span>
+          <span id="voiceLabel">Voice</span>
+        </button>
+
+        <button id="stopBtn" class="btn btn-stop no-drag" type="button" title="Stop & clear overlay">Esc</button>
+        <button id="closeBtn" class="btn btn-close no-drag" type="button" title="Hide Mochi Live">&times;</button>
+      </div>
+
+      <div id="statusPill" class="status-pill"></div>
+    </div>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const TOKEN = params.get('token') || '';
+      const PORT = params.get('port') || '8787';
+      const BASE = `http://127.0.0.1:${PORT}`;
+
+      const input = document.getElementById('promptInput');
+      const monitorBtn = document.getElementById('monitorBtn');
+      const modeBtn = document.getElementById('modeBtn');
+      const voiceBtn = document.getElementById('voiceBtn');
+      const voiceLabel = document.getElementById('voiceLabel');
+      const stopBtn = document.getElementById('stopBtn');
+      const closeBtn = document.getElementById('closeBtn');
+      const statusPill = document.getElementById('statusPill');
+
+      let currentDisplayIndex = 0;
+      let currentDisplayCount = 1;
+      let currentControlMode = 'assist';
+      const MODE_ORDER = ['observe', 'guide', 'assist', 'act'];
+      const MODE_LABELS = {
+        observe: 'Observe',
+        guide: 'Guide',
+        assist: 'Assist',
+        act: 'Act',
+      };
+      const MODE_HINTS = {
+        observe: 'Observe mode: read & OCR only',
+        guide: 'Guide mode: highlight steps & wait for you',
+        assist: 'Assist mode: collaborative control',
+        act: 'Act mode: multi-step execution',
+      };
+      let hideTimer = null;
+      let voiceLoopActive = false;
+      let voiceLoopRunId = 0;
+      let voiceAbort = null;
+      let chatAbort = null;
+      let liveThreadId = null;
+      let pendingApproval = null;
+
+      function applyLiveConfig(cfg) {
+        if (!cfg || typeof cfg !== 'object') return;
+        if (typeof cfg.displayCount === 'number' && cfg.displayCount >= 1) {
+          currentDisplayCount = cfg.displayCount;
+          monitorBtn.style.display = currentDisplayCount > 1 ? '' : 'none';
+        }
+        if (typeof cfg.displayIndex === 'number') {
+          currentDisplayIndex = cfg.displayIndex;
+          monitorBtn.textContent = `M${currentDisplayIndex + 1}`;
+        }
+        if (MODE_ORDER.includes(cfg.controlMode)) {
+          currentControlMode = cfg.controlMode;
+          modeBtn.textContent = MODE_LABELS[currentControlMode];
+          modeBtn.classList.remove('observe', 'guide', 'assist');
+          if (currentControlMode !== 'act') modeBtn.classList.add(currentControlMode);
+        }
+      }
+
+      window.__mochiLiveConfig = applyLiveConfig;
+      window.__mochiToggleVoice = () => voiceBtn.click();
+      window.__mochiLiveOverlay = (ev) => {
+        if (!ev || typeof ev !== 'object') return;
+        if (ev.kind === 'choices' && Array.isArray(ev.choices) && ev.choices.length > 0) {
+          showChoicesStatus(ev.choices);
+        } else if (ev.kind === 'checklist' && Array.isArray(ev.steps)) {
+          showChecklistStatus(ev.steps);
+        } else if (ev.kind === 'subtitle' && ev.subtitle) {
+          setStatus(ev.subtitle, 4000);
+        }
+      };
+
+      function showChoicesStatus(choices) {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        statusPill.replaceChildren();
+        const span = document.createElement('span');
+        span.className = 'status-text';
+        span.textContent = 'Which one?';
+        statusPill.appendChild(span);
+        const circled = ['①', '②', '③', '④', '⑤'];
+        choices.slice(0, 5).forEach((c, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'pill-btn no-drag';
+          btn.textContent = `${circled[idx] || idx + 1} ${c.label}`;
+          btn.addEventListener('click', () => void sendChat(`click element #${c.id}`));
+          statusPill.appendChild(btn);
+        });
+        statusPill.classList.add('visible');
+      }
+
+      function showChecklistStatus(steps) {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        statusPill.replaceChildren();
+        const active = steps.find((s) => s.status === 'active') || steps[0];
+        const doneCount = steps.filter((s) => s.status === 'done').length;
+        const span = document.createElement('span');
+        span.className = 'status-text';
+        span.textContent = active ? `${doneCount}/${steps.length} · ${active.label}` : 'All steps done';
+        const pauseBtn = document.createElement('button');
+        pauseBtn.type = 'button';
+        pauseBtn.className = 'pill-btn no-drag';
+        pauseBtn.textContent = 'Pause';
+        pauseBtn.addEventListener('click', () => void sendInstant('wait'));
+        const takeBtn = document.createElement('button');
+        takeBtn.type = 'button';
+        takeBtn.className = 'pill-btn no-drag';
+        takeBtn.textContent = 'Take over';
+        takeBtn.addEventListener('click', () => void sendInstant('let me do it'));
+        const stopMini = document.createElement('button');
+        stopMini.type = 'button';
+        stopMini.className = 'pill-btn no-drag';
+        stopMini.textContent = 'Stop';
+        stopMini.addEventListener('click', () => void sendInstant('stop'));
+        statusPill.append(span, pauseBtn, takeBtn, stopMini);
+        statusPill.classList.add('visible');
+      }
+
+      async function sendInstant(cmd) {
+        try {
+          const res = await fetch(`${BASE}/pc/live/command`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ text: cmd }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (data.message) setStatus(data.message, 3000);
+        } catch {}
+      }
+
+      fetch(`${BASE}/pc/live/config`, { headers: authHeaders() })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((cfg) => applyLiveConfig(cfg))
+        .catch(() => {});
+
+      monitorBtn.addEventListener('click', async () => {
+        if (currentDisplayCount <= 1) return;
+        const nextIdx = (currentDisplayIndex + 1) % currentDisplayCount;
+        try {
+          const res = await fetch(`${BASE}/pc/live/config`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ displayIndex: nextIdx }),
+          });
+          if (res.ok) applyLiveConfig(await res.json());
+        } catch {}
+      });
+
+      modeBtn.addEventListener('click', async () => {
+        const idx = MODE_ORDER.indexOf(currentControlMode);
+        const nextMode = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+        try {
+          const res = await fetch(`${BASE}/pc/live/config`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ controlMode: nextMode }),
+          });
+          if (res.ok) {
+            applyLiveConfig(await res.json());
+            setStatus(MODE_HINTS[nextMode], 2500);
+          }
+        } catch {}
+      });
+
+      function stopVoiceLoop() {
+        voiceLoopActive = false;
+        if (voiceAbort) {
+          voiceAbort.abort();
+          voiceAbort = null;
+        }
+        voiceBtn.classList.remove('listening');
+        voiceLabel.textContent = 'Voice';
+      }
+
+      function authHeaders() {
+        const h = { 'Content-Type': 'application/json' };
+        if (TOKEN) h['Authorization'] = `Bearer ${TOKEN}`;
+        return h;
+      }
+
+      function setStatus(text, autoHideMs = 5000) {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        statusPill.replaceChildren();
+        if (!text) {
+          statusPill.classList.remove('visible');
+          return;
+        }
+        const span = document.createElement('span');
+        span.className = 'status-text';
+        span.textContent = text;
+        statusPill.appendChild(span);
+        statusPill.classList.add('visible');
+        if (autoHideMs > 0) {
+          hideTimer = setTimeout(() => {
+            statusPill.classList.remove('visible');
+          }, autoHideMs);
+        }
+      }
+
+      function showApprovalStatus(approval) {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        statusPill.replaceChildren();
+        const span = document.createElement('span');
+        span.className = 'status-text';
+        span.textContent = `${approval.action} (or say "yes" / "no")`;
+        const allowBtn = document.createElement('button');
+        allowBtn.type = 'button';
+        allowBtn.className = 'pill-btn pill-btn-allow no-drag';
+        allowBtn.textContent = '✓ Allow';
+        allowBtn.addEventListener('click', () => void resolveApproval(true));
+        const skipBtn = document.createElement('button');
+        skipBtn.type = 'button';
+        skipBtn.className = 'pill-btn no-drag';
+        skipBtn.textContent = 'Skip';
+        skipBtn.addEventListener('click', () => void resolveApproval(false));
+        statusPill.append(span, allowBtn, skipBtn);
+        statusPill.classList.add('visible');
+      }
+
+      function parseSseReply(raw) {
+        let say = '';
+        let approval = null;
+        for (const block of raw.split('\n\n')) {
+          const eventLine = block.split('\n').find((l) => l.startsWith('event: '));
+          const dataLine = block.split('\n').find((l) => l.startsWith('data: '));
+          if (!eventLine || !dataLine) continue;
+          const ev = eventLine.slice(7).trim();
+          try {
+            const payload = JSON.parse(dataLine.slice(6));
+            if (ev === 'say' && payload.text) say += payload.text;
+            else if (ev === 'card' && payload.type === 'approval') {
+              approval = { id: payload.id || approval?.id || '', action: payload.action || 'Approve action?' };
+            } else if (ev === 'done') {
+              if (payload.threadId) liveThreadId = payload.threadId;
+              if (payload.status === 'paused' && payload.approvalId) {
+                approval = { id: payload.approvalId, action: approval?.action || 'Approve action?' };
+              }
+            } else if (ev === 'error' && payload.message) {
+              say = payload.message;
+            }
+          } catch {}
+        }
+        return { say: say.trim(), approval };
+      }
+
+      async function resolveApproval(approve) {
+        if (!pendingApproval || !pendingApproval.id) return;
+        const target = pendingApproval;
+        pendingApproval = null;
+        setStatus(approve ? 'Running…' : 'Skipped', 0);
+        const ctrl = new AbortController();
+        chatAbort = ctrl;
+        try {
+          const res = await fetch(`${BASE}/approvals/${encodeURIComponent(target.id)}`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({ approve: Boolean(approve) }),
+            signal: ctrl.signal,
+          });
+          if (!res.ok) {
+            setStatus(`Error (${res.status})`);
+            return;
+          }
+          const { say, approval } = parseSseReply(await res.text());
+          if (approval && approval.id) {
+            pendingApproval = approval;
+            showApprovalStatus(approval);
+          } else {
+            setStatus(say || (approve ? 'Done.' : 'Skipped.'), 6000);
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          setStatus(`Error: ${err.message || 'approval failed'}`);
+        } finally {
+          if (chatAbort === ctrl) chatAbort = null;
+        }
+      }
+
+      async function sendChat(text) {
+        const trimmed = String(text || '').trim();
+        if (!trimmed) return;
+        if (chatAbort) chatAbort.abort();
+        const ctrl = new AbortController();
+        chatAbort = ctrl;
+        pendingApproval = null;
+        setStatus('Thinking…', 0);
+        try {
+          const res = await fetch(`${BASE}/chat`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: JSON.stringify({
+              text: trimmed,
+              source: 'voice',
+              ...(liveThreadId ? { threadId: liveThreadId } : {}),
+            }),
+            signal: ctrl.signal,
+          });
+          if (!res.ok) {
+            setStatus(`Error (${res.status})`);
+            return;
+          }
+          const { say, approval } = parseSseReply(await res.text());
+          if (approval && approval.id) {
+            pendingApproval = approval;
+            showApprovalStatus(approval);
+          } else {
+            setStatus(say || 'Done.', 6000);
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          setStatus(`Error: ${err.message || 'request failed'}`);
+        } finally {
+          if (chatAbort === ctrl) chatAbort = null;
+        }
+      }
+
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          const text = input.value;
+          input.value = '';
+          void sendChat(text);
+        }
+      });
+
+      let lastEscAt = 0;
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          const now = Date.now();
+          const isDouble = now - lastEscAt <= 500;
+          lastEscAt = isDouble ? 0 : now;
+          stopBtn.click();
+          if (isDouble) {
+            stopVoiceLoop();
+            void fetch(`${BASE}/pc/live/toggle`, {
+              method: 'POST',
+              headers: authHeaders(),
+              body: JSON.stringify({ active: false }),
+            }).catch(() => {});
+          }
+        }
+      });
+
+      voiceBtn.addEventListener('click', async () => {
+        // ON -> OFF: stop recording, transcribe everything said, and execute immediately
+        if (voiceLoopActive) {
+          voiceLoopActive = false;
+          voiceBtn.classList.remove('listening');
+          voiceLabel.textContent = 'Voice';
+          setStatus('Processing…', 0);
+          try {
+            const res = await fetch(`${BASE}/pc/voice/stop`, {
+              method: 'POST',
+              headers: authHeaders(),
+              body: JSON.stringify({ hasPendingApproval: Boolean(pendingApproval) }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+              setStatus(data.error || `Mic error (${res.status})`, 4000);
+            } else if (data.ok && data.mode === 'approval') {
+              await resolveApproval(Boolean(data.approve));
+            } else if (data.ok && data.mode === 'router') {
+              setStatus(data.message || 'Done.', 4000);
+            } else if (data.ok && data.mode === 'chat' && data.text && data.text.trim()) {
+              const spoken = data.text.trim();
+              setStatus(`Heard: "${spoken}" — thinking…`, 0);
+              await sendChat(spoken);
+            } else {
+              setStatus(data.error || 'No speech detected.', 3500);
+            }
+          } catch (err) {
+            setStatus(`Voice error: ${err.message || 'failed'}`, 3500);
+          }
+          return;
+        }
+
+        // OFF -> ON: start recording until user presses PageDown / Voice again
+        voiceLoopActive = true;
+        voiceBtn.classList.add('listening');
+        voiceLabel.textContent = 'Stop';
+        setStatus('Recording… press PageDown when done', 0);
+        try {
+          const res = await fetch(`${BASE}/pc/voice/start`, {
+            method: 'POST',
+            headers: authHeaders(),
+            body: '{}',
+          });
+          if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            voiceLoopActive = false;
+            voiceBtn.classList.remove('listening');
+            voiceLabel.textContent = 'Voice';
+            setStatus(data.error || `Mic error (${res.status})`, 4000);
+          }
+        } catch (err) {
+          voiceLoopActive = false;
+          voiceBtn.classList.remove('listening');
+          voiceLabel.textContent = 'Voice';
+          setStatus(`Voice error: ${err.message || 'failed'}`, 3500);
+        }
+      });
+
+      stopBtn.addEventListener('click', async () => {
+        if (chatAbort) {
+          chatAbort.abort();
+          chatAbort = null;
+        }
+        pendingApproval = null;
+        setStatus('Cancelled', 2500);
+        try {
+          const res = await fetch(`${BASE}/pc/cancel`, { method: 'POST', headers: authHeaders(), body: '{}' });
+          if (!res.ok) throw new Error('no cancel');
+        } catch {
+          await fetch(`${BASE}/pc/overlay/clear`, { method: 'POST', headers: authHeaders(), body: '{}' }).catch(() => {});
+          await fetch(`${BASE}/pc/reset`, { method: 'POST', headers: authHeaders(), body: '{}' }).catch(() => {});
+        }
+      });
+
+      closeBtn.addEventListener('click', async () => {
+        stopVoiceLoop();
+        if (chatAbort) {
+          chatAbort.abort();
+          chatAbort = null;
+        }
+        pendingApproval = null;
+        await fetch(`${BASE}/pc/live/toggle`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ active: false }),
+        }).catch(() => {});
+      });
+    </script>
+  </body>
+</html>
