@@ -112,6 +112,8 @@ declare global {
       moveMainToDisplay: (index: number) => Promise<{ ok: boolean; index: number }>;
       moveLiveBarToDisplay: (index: number) => Promise<{ ok: boolean; index: number }>;
       toggleLiveBar: () => Promise<{ ok: boolean }>;
+      getPid?: () => Promise<number>;
+      quitForUpdate?: () => Promise<{ ok: boolean }>;
     };
   }
 }

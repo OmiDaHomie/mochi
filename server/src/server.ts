@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -42,6 +42,7 @@ import {
 } from './workspaceItems.ts';
 import { estimatePromptTokens } from './memoryFiles.ts';
 import { cancelTask, listTasks, resumeApprovalAndSyncTask, startBackgroundTask } from './tasks.ts';
+import { runGatedTool } from './toolGate.ts';
 import { findTool } from './tools.ts';
 import { emitOverlay, getLiveConfig, getLiveMode, setLiveMode, subscribeOverlay, updateLiveConfig } from './pc/overlayBus.ts';
 import { getLiveRuntime, type InteractionMode, type ProactivityLevel } from './live/index.ts';
@@ -58,203 +59,11 @@ import {
   type PcToolName,
 } from './pc/safety.ts';
 import { createPlatformAdapter } from './pc/windows.ts';
+import { homeNetworkAddresses, type PhoneAccess } from './phoneAccess.ts';
+import { createUpdater, type Updater } from './updater.ts';
+import { isVoiceRecording, listenWithWarmWorker, startManualVoiceRecording, stopManualVoiceRecording } from './voiceWorker.ts';
 
 const MAX_BODY = 25 * 1024 * 1024; // base64 photos
-
-interface VoiceListenResult {
-  ok: boolean;
-  text?: string;
-  error?: string;
-}
-
-let voiceWorker: ChildProcess | null = null;
-let voiceWorkerReady = false;
-let voiceStdoutBuf = '';
-let voicePending: {
-  resolve: (r: VoiceListenResult) => void;
-  timer: ReturnType<typeof setTimeout>;
-} | null = null;
-let voiceReadyWaiters: Array<() => void> = [];
-let voiceRecordingWaiters: Array<() => void> = [];
-let voiceRecording = false;
-
-function killVoiceWorker() {
-  if (voiceWorker) {
-    try {
-      voiceWorker.kill();
-    } catch {}
-    voiceWorker = null;
-  }
-  voiceWorkerReady = false;
-  voiceStdoutBuf = '';
-  if (voicePending) {
-    clearTimeout(voicePending.timer);
-    voicePending.resolve({ ok: false, error: 'Microphone capture cancelled.' });
-    voicePending = null;
-  }
-}
-
-process.on('exit', killVoiceWorker);
-
-export function warmVoiceWorker(): boolean {
-  if (voiceWorker && !voiceWorker.killed) return true;
-  const voiceDir = resolve(import.meta.dirname, '..', '..', 'voice');
-  const scriptPath = resolve(voiceDir, 'transcribe_once.py');
-  if (!existsSync(scriptPath)) return false;
-
-  const pythonExe = process.env.PYTHON || 'python';
-  voiceWorkerReady = false;
-  voiceStdoutBuf = '';
-  const child = spawn(pythonExe, [scriptPath, '--worker'], {
-    cwd: resolve(voiceDir, '..'),
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  });
-  voiceWorker = child;
-
-  child.stdout?.on('data', (chunk: Buffer) => {
-    voiceStdoutBuf += chunk.toString('utf8');
-    const lines = voiceStdoutBuf.split(/\r?\n/);
-    voiceStdoutBuf = lines.pop() ?? '';
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      if (line === 'MOCHI_READY') {
-        voiceWorkerReady = true;
-        const waiters = voiceReadyWaiters.splice(0);
-        for (const w of waiters) w();
-        console.log('[pc/listen] Warm Whisper worker ready.');
-        continue;
-      }
-      if (line === 'MOCHI_RECORDING') {
-        voiceRecording = true;
-        const waiters = voiceRecordingWaiters.splice(0);
-        for (const w of waiters) w();
-        continue;
-      }
-      if (line.startsWith('MOCHI_JSON:') && voicePending) {
-        const pending = voicePending;
-        voicePending = null;
-        clearTimeout(pending.timer);
-        try {
-          const parsed = JSON.parse(line.slice('MOCHI_JSON:'.length)) as VoiceListenResult;
-          const out = { ok: Boolean(parsed.ok), text: parsed.text, error: parsed.error };
-          console.log('[pc/listen] Result:', out);
-          pending.resolve(out);
-        } catch {
-          pending.resolve({ ok: false, error: 'Invalid transcript payload.' });
-        }
-      }
-    }
-  });
-
-  child.on('exit', () => {
-    if (voiceWorker === child) {
-      voiceWorker = null;
-      voiceWorkerReady = false;
-    }
-    const waiters = voiceReadyWaiters.splice(0);
-    for (const w of waiters) w();
-    if (voicePending) {
-      const pending = voicePending;
-      voicePending = null;
-      clearTimeout(pending.timer);
-      pending.resolve({ ok: false, error: 'Voice worker exited unexpectedly.' });
-    }
-  });
-  return true;
-}
-
-async function ensureVoiceWorkerReady(): Promise<boolean> {
-  if (!warmVoiceWorker() || !voiceWorker?.stdin) return false;
-  if (!voiceWorkerReady) {
-    await new Promise<void>((r) => {
-      const t = setTimeout(r, 15_000);
-      voiceReadyWaiters.push(() => {
-        clearTimeout(t);
-        r();
-      });
-    });
-  }
-  return Boolean(voiceWorker && voiceWorker.stdin && voiceWorkerReady);
-}
-
-async function startManualVoiceRecording(): Promise<{ ok: boolean; recording?: boolean; error?: string }> {
-  if (!(await ensureVoiceWorkerReady())) {
-    return { ok: false, error: 'Voice worker failed to initialize.' };
-  }
-  const waitRec = new Promise<void>((r) => {
-    const t = setTimeout(r, 3000);
-    voiceRecordingWaiters.push(() => {
-      clearTimeout(t);
-      r();
-    });
-  });
-  voiceWorker!.stdin!.write('start\n');
-  await waitRec;
-  return { ok: true, recording: true };
-}
-
-async function stopManualVoiceRecording(): Promise<VoiceListenResult> {
-  if (!voiceWorker || !voiceWorker.stdin || !voiceWorkerReady) {
-    voiceRecording = false;
-    return { ok: false, error: 'Voice worker not running.' };
-  }
-  voiceRecording = false;
-  if (voicePending) {
-    return { ok: false, error: 'Already transcribing.' };
-  }
-  return new Promise<VoiceListenResult>((resolvePromise) => {
-    const timer = setTimeout(() => {
-      if (voicePending) {
-        voicePending = null;
-        killVoiceWorker();
-        resolvePromise({ ok: false, error: 'Transcription timed out.' });
-      }
-    }, 25_000);
-    voicePending = { resolve: resolvePromise, timer };
-    voiceWorker!.stdin!.write('stop\n');
-  });
-}
-
-async function listenWithWarmWorker(res: ServerResponse): Promise<VoiceListenResult> {
-  if (!warmVoiceWorker() || !voiceWorker?.stdin) {
-    return { ok: false, error: 'Local voice script not found.' };
-  }
-  if (!voiceWorkerReady) {
-    await new Promise<void>((r) => {
-      const t = setTimeout(r, 15_000);
-      voiceReadyWaiters.push(() => {
-        clearTimeout(t);
-        r();
-      });
-    });
-  }
-  if (!voiceWorker || !voiceWorker.stdin || !voiceWorkerReady) {
-    return { ok: false, error: 'Voice worker failed to initialize.' };
-  }
-  if (voicePending) {
-    return { ok: false, error: 'Already listening.' };
-  }
-
-  return new Promise<VoiceListenResult>((resolvePromise) => {
-    const timer = setTimeout(() => {
-      if (voicePending) {
-        voicePending = null;
-        killVoiceWorker();
-        resolvePromise({ ok: false, error: 'Microphone capture timed out.' });
-      }
-    }, 25_000);
-
-    voicePending = { resolve: resolvePromise, timer };
-    res.on('close', () => {
-      if (!res.writableEnded && voicePending) {
-        killVoiceWorker();
-      }
-    });
-    voiceWorker!.stdin!.write('listen\n');
-  });
-}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -264,6 +73,7 @@ const MIME_TYPES: Record<string, string> = {
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
@@ -277,7 +87,7 @@ function isStaticPath(pathname: string): boolean {
     pathname === '/manifest.webmanifest' ||
     pathname === '/sw.js' ||
     pathname.startsWith('/assets/') ||
-    /^\/(?:workbox-[^/]+\.js|icon-[^/]+\.svg|mochi-[a-z0-9-]+\.(?:jpg|gif)|favicon\.ico)$/.test(pathname)
+    /^\/(?:workbox-[^/]+\.js|icon-[^/]+\.svg|mochi-[a-z0-9-]+\.(?:webp|jpg|gif)|favicon\.ico)$/.test(pathname)
   );
 }
 
@@ -327,6 +137,8 @@ export type AppConfig = Pick<Config, 'deviceToken' | 'corsOrigin' | 'ollamaUrl' 
   publicHost?: string;
   tlsCert?: string;
   tlsKey?: string;
+  updater?: Updater;
+  phoneAccess?: PhoneAccess;
 };
 
 export type VoiceIntent = 'command' | 'ignore' | 'approve' | 'deny';
@@ -381,10 +193,14 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
   );
   const startNonces = new Map<string, number>();
   const oauthStates = new Map<string, number>();
+  const updater = config.updater ?? createUpdater();
   const scheme = config.tlsCert && config.tlsKey ? 'https' : 'http';
 
-  const handler = async (req: IncomingMessage, res: ServerResponse) => {
-    if (!isAllowedHost(req, allowedHosts)) {
+  const phone = config.phoneAccess;
+  const handler = async (req: IncomingMessage, res: ServerResponse, overLan = false) => {
+    // Phones reach the LAN listener by IP address. Any other name there is a rebinding attempt.
+    const hosts = overLan ? new Set(homeNetworkAddresses().map((a) => a.address)) : allowedHosts;
+    if (!isAllowedHost(req, hosts)) {
       return json(res, 403, { error: 'host not allowed' });
     }
 
@@ -408,15 +224,22 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') return void res.writeHead(204).end();
 
-    const isGoogleCallback = req.method === 'GET' && parsedUrl.pathname === '/auth/google/callback';
-    const isGoogleStart = req.method === 'GET' && parsedUrl.pathname === '/auth/google/start';
+    const isGoogleCallback = !overLan && req.method === 'GET' && parsedUrl.pathname === '/auth/google/callback';
+    const isGoogleStart = !overLan && req.method === 'GET' && parsedUrl.pathname === '/auth/google/start';
     if (!isGoogleCallback && !isGoogleStart) {
-      if (!authorized(req, config.deviceToken)) return json(res, 401, { error: 'unauthorized' });
+      const phoneToken = phone?.token() ?? null;
+      const fromPhone = phoneToken !== null && authorized(req, phoneToken);
+      // The LAN link is unencrypted, so the PC's own token is never accepted there.
+      if (!fromPhone && (overLan || !authorized(req, config.deviceToken))) return json(res, 401, { error: 'unauthorized' });
+      if (fromPhone && isPcOnlyRoute(req.method ?? 'GET', parsedUrl.pathname)) {
+        return json(res, 403, { error: 'Change this in Mochi on your PC.' });
+      }
     }
 
     try {
       await route(req, res, deps, {
         ...config,
+        updater,
         scheme,
         startNonces,
         oauthStates,
@@ -438,16 +261,29 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
     }
   };
 
+  phone?.attach((req, res) => void handler(req, res, true));
+
   if (config.tlsCert && config.tlsKey) {
     return createHttpsServer(
       { cert: readFileSync(config.tlsCert), key: readFileSync(config.tlsKey) },
-      handler,
+      (req, res) => void handler(req, res),
     ) as unknown as Server;
   }
-  return createServer(handler);
+  return createServer((req, res) => void handler(req, res));
+}
+
+/** Safety rules, credentials, updates and pairing stay on the PC, so a lost phone can't loosen them. */
+function isPcOnlyRoute(method: string, pathname: string): boolean {
+  if (pathname === '/phone' || pathname.startsWith('/phone/')) return true;
+  return (
+    method !== 'GET' &&
+    ['/pc/safety', '/pc/live/permissions', '/auth/google/credentials', '/update/check', '/update/apply'].includes(pathname)
+  );
 }
 
 interface RouteCtx {
+  updater: Updater;
+  phoneAccess?: PhoneAccess;
   ollamaUrl: string;
   model: string;
   bind?: string;
@@ -805,7 +641,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
         live.activeTtsCancel();
         live.activeTtsCancel = null;
       }
-      if (voiceRecording) {
+      if (isVoiceRecording()) {
         await stopManualVoiceRecording().catch(() => {});
       }
       emitOverlay({ kind: 'suspended', suspended: true, reason: 'Screen is locked.' });
@@ -996,6 +832,35 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     const deleted = deleteWorkspaceTask(db, decodeURIComponent(parts[2]));
     if (!deleted) throw new HttpError(404, 'task not found');
     return json(res, 200, { ok: true, deleted: true });
+  }
+  if (config.phoneAccess && parts[0] === 'phone') {
+    if (req.method === 'GET' && parts.length === 1) return json(res, 200, config.phoneAccess.status());
+    if (req.method === 'POST' && parts.length === 2 && (parts[1] === 'enable' || parts[1] === 'disable' || parts[1] === 'rotate')) {
+      await readJson(req);
+      return json(res, 200, await config.phoneAccess[parts[1]]());
+    }
+  }
+  // Updates: only ever started by a person pressing the button. Not a model tool, and never automatic.
+  if (req.method === 'GET' && pathname === '/update/status') {
+    return json(res, 200, await config.updater.status({ fetch: false }));
+  }
+  if (req.method === 'POST' && pathname === '/update/check') {
+    await readJson(req);
+    return json(res, 200, await config.updater.status({ fetch: true }));
+  }
+  if (req.method === 'POST' && pathname === '/update/apply') {
+    const body = await readJson(req);
+    const desktopPid =
+      typeof body.desktopPid === 'number' && Number.isInteger(body.desktopPid) && body.desktopPid > 0
+        ? body.desktopPid
+        : undefined;
+    if (!desktopPid && process.env.MOCHI_DESKTOP_PID) {
+      throw new HttpError(409, 'Open the Mochi app on your PC to install this update. It has to close first.');
+    }
+    const status = await config.updater.status({ fetch: true });
+    if (!status.canUpdate) throw new HttpError(409, status.reason ?? 'Mochi is already up to date.');
+    config.updater.start({ desktopPid });
+    return json(res, 202, { ok: true, restarting: desktopPid ? 'desktop' : 'server' });
   }
   if (req.method === 'GET' && pathname === '/health') {
     const ollama = await ollamaStatus(config.ollamaUrl, config.model);
@@ -1266,7 +1131,14 @@ function pruneExpired(map: Map<string, number>, now = Date.now()) {
       const tool = findTool(row.tool);
       if (!tool) throw new HttpError(400, `unknown tool ${row.tool}`);
       db.prepare('UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?').run('approved', Date.now(), actionId);
-      const result = await tool.run(JSON.parse(row.args) as Record<string, unknown>, { db, threadId: row.thread_id });
+      const result = await runGatedTool(tool, JSON.parse(row.args) as Record<string, unknown>, {
+        db,
+        threadId: row.thread_id,
+        pcAdapter: deps.pcAdapter,
+        safetyConfig: deps.safetyConfig,
+        auditLogPath: deps.auditLogPath,
+        approved: true,
+      });
       db.prepare("UPDATE proactive_feed SET status = 'executed' WHERE action_id = ?").run(actionId);
       return json(res, 200, { ok: true, id: actionId, status: 'executed', result });
     }

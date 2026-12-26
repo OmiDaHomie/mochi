@@ -17,13 +17,18 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build
 
   server:
-    name: Server (TypeScript, Vitest)
-    runs-on: ubuntu-latest
+    name: Server on ${{ matrix.os }} (TypeScript, Vitest)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: server

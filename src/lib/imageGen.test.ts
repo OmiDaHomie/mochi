@@ -28,12 +28,12 @@ describe('generateImage', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await generateImage({
-      endpoint: 'http://100.82.44.12:7860/',
+      endpoint: 'http://100.64.0.12:7860/',
       prompt: 'Kyoto temple at sunset',
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://100.82.44.12:7860/sdapi/v1/txt2img',
+      'http://100.64.0.12:7860/sdapi/v1/txt2img',
       expect.objectContaining({ method: 'POST', mode: 'cors' })
     );
     expect(result.source).toBe('local');
@@ -52,12 +52,12 @@ describe('generateImage', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await generateImage({
-      endpoint: 'http://100.82.44.12:8000/v1/images/generations',
+      endpoint: 'http://100.64.0.12:8000/v1/images/generations',
       prompt: 'Pastel Tokyo skyline',
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://100.82.44.12:8000/v1/images/generations',
+      'http://100.64.0.12:8000/v1/images/generations',
       expect.objectContaining({ method: 'POST', mode: 'cors' })
     );
     expect(result.source).toBe('local');
@@ -68,7 +68,7 @@ describe('generateImage', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
 
     const result = await generateImage({
-      endpoint: 'http://100.82.44.12:7860',
+      endpoint: 'http://100.64.0.12:7860',
       prompt: 'Sunset over Kyoto temple with cherry blossoms',
     });
 

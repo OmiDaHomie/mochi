@@ -11,11 +11,11 @@ export default defineConfig({
       includeAssets: [
         'icon-192.svg',
         'icon-512.svg',
-        'mochi-mascot.jpg',
-        'mochi-typing.jpg',
-        'mochi-launching.jpg',
-        'mochi-happy.jpg',
-        'mochi-listening.jpg',
+        'mochi-mascot.webp',
+        'mochi-typing.webp',
+        'mochi-launching.webp',
+        'mochi-happy.webp',
+        'mochi-listening.webp',
       ],
       manifest: {
         name: BRAND.name,
@@ -42,7 +42,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,jpg,ico,woff2}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,webp,jpg,ico,woff2}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,

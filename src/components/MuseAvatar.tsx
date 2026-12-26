@@ -19,27 +19,27 @@ interface MuseAvatarProps {
 }
 
 const STATE_IMAGE: Record<MascotState, string> = {
-  idle: '/mochi-mascot.jpg',
-  offline: '/mochi-mascot.jpg',
-  sleeping: '/mochi-mascot.jpg',
-  thinking: '/mochi-typing.jpg',
-  typing: '/mochi-typing.jpg',
-  launching: '/mochi-launching.jpg',
-  happy: '/mochi-happy.jpg',
-  listening: '/mochi-listening.jpg',
-  approval: '/mochi-listening.jpg',
+  idle: '/mochi-mascot.webp',
+  offline: '/mochi-mascot.webp',
+  sleeping: '/mochi-mascot.webp',
+  thinking: '/mochi-typing.webp',
+  typing: '/mochi-typing.webp',
+  launching: '/mochi-launching.webp',
+  happy: '/mochi-happy.webp',
+  listening: '/mochi-listening.webp',
+  approval: '/mochi-listening.webp',
 };
 
 const FLAVOUR_SPRITE: Record<string, string> = {
-  kinako: '/mochi-kinako.jpg',
-  pistachio: '/mochi-pistachio.jpg',
-  chocolate: '/mochi-chocolate.jpg',
-  'creme-brulee': '/mochi-creme-brulee.jpg',
-  midnight: '/mochi-midnight.jpg',
-  strawberry: '/mochi-strawberry.jpg',
-  matcha: '/mochi-matcha.jpg',
-  taro: '/mochi-taro.jpg',
-  sesame: '/mochi-sesame.jpg',
+  kinako: '/mochi-kinako.webp',
+  pistachio: '/mochi-pistachio.webp',
+  chocolate: '/mochi-chocolate.webp',
+  'creme-brulee': '/mochi-creme-brulee.webp',
+  midnight: '/mochi-midnight.webp',
+  strawberry: '/mochi-strawberry.webp',
+  matcha: '/mochi-matcha.webp',
+  taro: '/mochi-taro.webp',
+  sesame: '/mochi-sesame.webp',
 };
 
 const STATE_MOTION: Record<MascotState, string> = {

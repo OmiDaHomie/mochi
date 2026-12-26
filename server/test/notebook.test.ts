@@ -11,7 +11,6 @@ import {
   forgetNotebookFact,
   loadNotebook,
   looksLikeCredential,
-  saveNotebook,
   tidyNotebook,
 } from '../src/notebook.ts';
 

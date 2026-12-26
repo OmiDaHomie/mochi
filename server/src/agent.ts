@@ -1,7 +1,8 @@
 import { parseMuseReply, type Card, type MuseReply } from '../../src/lib/cardProtocol.ts';
-import { BRAND } from '../../src/brand.ts';
 import { addMessage, ensureThread, getMemory, getMessages, type Db, type StoredMessage, type ToolCall } from './db.ts';
 import type { ChatFn } from './ollama.ts';
+import { contextTrust, isOutgoingTool, needsTrustApproval } from './contentTrust.ts';
+import { runGatedTool } from './toolGate.ts';
 import { findTool, normalizeEmittedCard } from './tools.ts';
 import { loadMemoryFiles } from './memoryFiles.ts';
 import { buildMemoryBlock, loadNotebook, looksLikeCredential } from './notebook.ts';
@@ -10,11 +11,13 @@ import { emitOverlay, getLiveMode } from './pc/overlayBus.ts';
 import type { PlatformAdapter } from './pc/platform.ts';
 import { executePcAction, routeFastCommand } from './pc/router.ts';
 import { matchRoutineTrigger, runSavedRoutine } from './routines.ts';
-import { describePcAction, evaluateSafety, type ActionSource, type PcToolName, type SafetyConfig } from './pc/safety.ts';
+import { describePcAction, evaluateSafety, getKillSignal, isKillSwitchActive, type ActionSource, type PcToolName, type SafetyConfig } from './pc/safety.ts';
 import { getLastUiSnapshot } from './pc/uiAutomation.ts';
 import { createPlatformAdapter } from './pc/windows.ts';
 
 export const MAX_TOOL_STEPS = 6;
+/** How much of a thread the model sees. Trust decisions use the same window. */
+const HISTORY_WINDOW = 30;
 
 export type AgentEvent =
   | { event: 'say'; data: { text: string } }
@@ -286,14 +289,14 @@ export async function resumeApproval(
 
   const tool = findTool(row.tool)!;
   const result = approve
-    ? await tool.run(JSON.parse(row.args), {
+    ? await runGatedTool(tool, JSON.parse(row.args), {
         db: deps.db,
         threadId: row.thread_id,
         pcAdapter: deps.pcAdapter,
         safetyConfig: deps.safetyConfig,
         auditLogPath: deps.auditLogPath,
         approved: true,
-      })
+      }, { activeApp: getLastUiSnapshot()?.app }).catch((e: unknown) => ({ error: (e as Error).message }))
     : { approved: false, note: 'The user declined. Do not do it; offer alternatives.' };
   addMessage(deps.db, row.thread_id, { role: 'tool', tool_name: row.tool, content: JSON.stringify(result) });
   return loop(deps, row.thread_id, emit, hooks);
@@ -310,7 +313,7 @@ async function loop(deps: AgentDeps, threadId: string, emit: Emit, hooks?: LoopH
   const history = (): StoredMessage[] => [
     { role: 'system', content: systemPrompt(db) },
     ...getMessages(db, threadId)
-      .slice(-30)
+      .slice(-HISTORY_WINDOW)
       .map((m) => {
         if (m.role === 'assistant' && m.content) {
           const parsed = tryParse(m.content);
@@ -325,12 +328,15 @@ async function loop(deps: AgentDeps, threadId: string, emit: Emit, hooks?: LoopH
 
   const emittedCards: Card[] = [];
   const emittedChips: string[] = [];
-  const turnState: { readUntrustedWeb: boolean; openedPage?: { title: string; url: string } } = {
-    readUntrustedWeb: false,
-  };
+  const turnState: { openedPage?: { title: string; url: string } } = {};
+  // A kill during this run ends it. If the switch was already on, chatting still works and the gate refuses actions.
+  const killSignal = isKillSwitchActive() ? undefined : getKillSignal();
+  const stopped = () =>
+    finish(deps, threadId, 'Stopped.', emit, { alreadyStreamed: false, emittedCards, emittedChips });
 
   for (let step = 0; step <= MAX_TOOL_STEPS; step++) {
     if (hooks?.isCancelled?.()) return { status: 'cancelled', threadId };
+    if (killSignal?.aborted) return stopped();
     let streamedSay = '';
 function stripStreamingDelta(text: string): string {
   return text
@@ -343,7 +349,8 @@ function stripStreamingDelta(text: string): string {
     let inThink = false;
     // Stream replies live, except right after browser_open so we can strip any hallucinated
     // "I don't know / can't see what's in it" filler before it hits the UI.
-    const msg = await chat({
+    const request = chat({
+      signal: killSignal,
       messages: history(),
       tools: step < MAX_TOOL_STEPS,
       onToken:
@@ -378,7 +385,12 @@ function stripStreamingDelta(text: string): string {
             }
           : undefined,
     });
+    const msg = await request.catch((e: unknown) => {
+      if (killSignal?.aborted) return null;
+      throw e;
+    });
     if (hooks?.isCancelled?.()) return { status: 'cancelled', threadId };
+    if (!msg || killSignal?.aborted) return stopped();
     const calls = msg.tool_calls ?? [];
     if (calls.length === 0) {
       return finish(deps, threadId, msg.content, emit, {
@@ -393,12 +405,39 @@ function stripStreamingDelta(text: string): string {
     addMessage(db, threadId, { role: 'assistant', content: msg.content, tool_calls: calls });
     for (const call of calls) {
       if (hooks?.isCancelled?.()) return { status: 'cancelled', threadId };
+      if (killSignal?.aborted) return stopped();
       hooks?.onTool?.(call.function?.name ?? 'unknown');
       const paused = await runTool(deps, threadId, call, msg.content, emit, emittedCards, emittedChips, turnState);
       if (paused) return { status: 'paused', threadId, approvalId: paused };
     }
   }
   return finish(deps, threadId, '', emit, { alreadyStreamed: false, emittedCards, emittedChips });
+}
+
+/** Approval wording for tools that only need a yes because of what is already in the conversation. */
+function describeTrustApproval(name: string, args: Record<string, unknown>): { question: string; action: string } | null {
+  switch (name) {
+    case 'fetch_webpage':
+    case 'browser_open':
+      return { question: 'Do you want me to open this link?', action: `Open ${String(args.url ?? 'a link')}` };
+    case 'search_web':
+      return { question: 'Do you want me to search the web for this?', action: `Search the web for "${String(args.query ?? '')}"` };
+    case 'remember':
+      return { question: 'Do you want me to remember this?', action: `Remember "${String(args.key ?? '')}: ${String(args.value ?? '')}"` };
+    case 'save_routine':
+      return { question: 'Do you want me to save this routine?', action: `Save routine "${String(args.name ?? '')}": ${JSON.stringify(args.steps ?? [])}` };
+    default:
+      return null;
+  }
+}
+
+function trustDetail(name: string, args: Record<string, unknown>, hasPrivate: boolean): string {
+  if (!isOutgoingTool(name)) return "Checking with you first, since I just read something you didn't write.";
+  const target = String(args.url ?? args.query ?? '');
+  const why = hasPrivate
+    ? 'This goes out to the internet, and I have some of your private content open.'
+    : 'This goes out to the internet, and I just read a web page.';
+  return target ? `${why} Check the full address or search first: ${target}` : why;
 }
 
 /** Runs one tool call. Returns an approval id if the loop must pause. */
@@ -410,7 +449,7 @@ async function runTool(
   emit: Emit,
   emittedCards: Card[],
   emittedChips: string[],
-  turnState: { readUntrustedWeb: boolean; openedPage?: { title: string; url: string } },
+  turnState: { openedPage?: { title: string; url: string } },
 ): Promise<string | null> {
   const { db } = deps;
   const name = call.function?.name;
@@ -421,16 +460,10 @@ async function runTool(
     return null;
   }
 
-  if (
-    tool.name === 'fetch_webpage' ||
-    tool.name === 'search_web' ||
-    tool.name === 'browser_open' ||
-    tool.name === 'browser_read' ||
-    tool.name === 'pc_inspect_ui'
-  ) {
-    turnState.readUntrustedWeb = true;
-  }
+  const visible = getMessages(db, threadId).slice(-HISTORY_WINDOW);
+  const trustApproval = needsTrustApproval(tool.name, args, visible);
 
+  let refused = false;
   let mustApprove = tool.requiresApproval;
   if ((tool.name === 'browser_click' || tool.name === 'browser_fill') && deps.safetyConfig?.turboMode) {
     mustApprove = false;
@@ -449,19 +482,12 @@ async function runTool(
       config: deps.safetyConfig,
       activeApp: activeSnap?.app,
     });
-    if (safety.decision === 'block') {
-      const blocked = await tool.run(args, {
-        db,
-        threadId,
-        pcAdapter: deps.pcAdapter,
-        safetyConfig: deps.safetyConfig,
-        auditLogPath: deps.auditLogPath,
-      });
-      addMessage(db, threadId, { role: 'tool', tool_name: tool.name, content: JSON.stringify(blocked) });
-      return null;
-    }
-    mustApprove = safety.decision === 'require_approval' || turnState.readUntrustedWeb;
+    // A refusal needs no approval card: the gate below turns it into a tool result and logs it.
+    mustApprove = safety.decision === 'require_approval';
+    refused = safety.decision === 'block';
   }
+  if (tool.name.startsWith('pc_') || tool.name.startsWith('browser_')) refused ||= isKillSwitchActive();
+  mustApprove = !refused && (mustApprove || trustApproval);
 
   if (mustApprove) {
     const id = crypto.randomUUID();
@@ -480,21 +506,24 @@ async function runTool(
               question: `Do you want me to fill "${String(args.field ?? 'that field')}" in the browser?`,
               action: `Fill "${String(args.field ?? 'field')}" in the browser`,
             }
-          : null;
+          : describeTrustApproval(tool.name, args);
     const action =
-      typeof args.action === 'string'
+      // Only request_approval describes itself; for real tools the card states what will actually run.
+      tool.name === 'request_approval' && typeof args.action === 'string'
         ? args.action
         : pcDesc
           ? pcDesc.action
           : tool.name;
     const detail =
-      typeof args.detail === 'string'
+      tool.name === 'request_approval' && typeof args.detail === 'string'
         ? args.detail
-        : pcDesc
-          ? turnState.readUntrustedWeb
-            ? 'Checking with you first since I just read a web page.'
-            : 'Nothing leaves home — it stays just between us.'
-          : 'Just checking before I go ahead.';
+        : trustApproval
+          ? trustDetail(tool.name, args, contextTrust(visible).private)
+          : pcDesc
+            ? isOutgoingTool(tool.name)
+              ? 'This goes out to the internet.'
+              : 'Nothing leaves home — it stays just between us.'
+            : 'Just checking before I go ahead.';
     emit({
       event: 'say',
       data: { text: content.trim() || pcDesc?.question || 'I need your OK before I go ahead.' },
@@ -506,13 +535,18 @@ async function runTool(
 
   let result: unknown;
   try {
-    result = await tool.run(args, {
-      db,
-      threadId,
-      pcAdapter: deps.pcAdapter,
-      safetyConfig: deps.safetyConfig,
-      auditLogPath: deps.auditLogPath,
-    });
+    result = await runGatedTool(
+      tool,
+      args,
+      {
+        db,
+        threadId,
+        pcAdapter: deps.pcAdapter,
+        safetyConfig: deps.safetyConfig,
+        auditLogPath: deps.auditLogPath,
+      },
+      { activeApp: activeSnap?.app, safetyArgs: pcArgsForSafety },
+    );
     if (tool.name === 'emit_card') {
       const card = normalizeEmittedCard(args);
       const parsed = parseMuseReply(

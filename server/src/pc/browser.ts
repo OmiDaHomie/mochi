@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { isIPv4, isIPv6 } from 'node:net';
-import { isBlockedTarget } from './safety.ts';
+import { BlockList, isIPv4, isIPv6 } from 'node:net';
+import { isBlockedUrl } from './safety.ts';
 
 export type LookupFn = (hostname: string, opts: { all: true }) => Promise<Array<{ address: string; family: number }>>;
 
@@ -15,33 +15,40 @@ export interface FetchWebpageResult {
   error?: string;
 }
 
+const PRIVATE_NETS = new BlockList();
+for (const [net, bits] of [
+  ['0.0.0.0', 8],
+  ['10.0.0.0', 8],
+  ['100.64.0.0', 10], // CGNAT / Tailscale
+  ['127.0.0.0', 8],
+  ['169.254.0.0', 16],
+  ['172.16.0.0', 12],
+  ['192.0.0.0', 24],
+  ['192.168.0.0', 16],
+  ['224.0.0.0', 4],
+  ['240.0.0.0', 4],
+] as const) {
+  PRIVATE_NETS.addSubnet(net, bits, 'ipv4');
+}
+for (const [net, bits] of [
+  ['::', 96], // unspecified, loopback and the old IPv4-compatible form
+  ['64:ff9b::', 96], // NAT64, which wraps any IPv4 address
+  ['fc00::', 7],
+  ['fe80::', 10],
+  ['ff00::', 8],
+] as const) {
+  PRIVATE_NETS.addSubnet(net, bits, 'ipv6');
+}
+
 export function isPrivateOrLocalIp(host: string): boolean {
-  const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
+  const clean = host.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
   if (!clean) return true;
   if (clean === 'localhost' || clean.endsWith('.localhost') || clean.endsWith('.local') || clean.endsWith('.internal')) {
     return true;
   }
-
-  if (isIPv4(clean)) {
-    const [a, b] = clean.split('.').map(Number);
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT / Tailscale
-    return false;
-  }
-
-  if (isIPv6(clean)) {
-    if (clean === '::' || clean === '::1') return true;
-    if (clean.startsWith('fe80:') || clean.startsWith('fc') || clean.startsWith('fd')) return true;
-    if (clean.startsWith('::ffff:')) {
-      const mapped = clean.slice('::ffff:'.length);
-      return isPrivateOrLocalIp(mapped);
-    }
-    return false;
-  }
-
+  if (isIPv4(clean)) return PRIVATE_NETS.check(clean, 'ipv4');
+  // BlockList also matches IPv4-mapped addresses (::ffff:7f00:1) against the IPv4 rules.
+  if (isIPv6(clean)) return PRIVATE_NETS.check(clean.replace(/%.*$/, ''), 'ipv6');
   return false;
 }
 
@@ -143,7 +150,7 @@ export async function fetchWebpage(
     return { ok: false, url: parsed.toString(), error: 'Only http and https URLs are allowed.' };
   }
 
-  if (isBlockedTarget(parsed.hostname) || isBlockedTarget(parsed.toString())) {
+  if (isBlockedUrl(parsed.toString())) {
     return { ok: false, url: parsed.toString(), error: `Blocked target: ${parsed.hostname}` };
   }
 

@@ -47,7 +47,12 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(ROOT_DIR, 'server');
 const TOKEN_FILE = path.join(SERVER_DIR, '.device-token');
 const ICON_ICO = path.join(__dirname, 'mochi.ico');
-const ICON_JPG = path.join(ROOT_DIR, 'public', 'mochi-mascot.jpg');
+const ENV_FILE = path.join(SERVER_DIR, '.env');
+if (existsSync(ENV_FILE)) {
+  try {
+    process.loadEnvFile(ENV_FILE);
+  } catch {}
+}
 const PORT = Number(process.env.PORT || 8787);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
@@ -145,6 +150,10 @@ async function ensureServerRunning() {
       MODEL: process.env.MODEL || DEFAULT_MODEL,
       BIND: '127.0.0.1',
       PORT: String(PORT),
+      // This window talks plain HTTP to localhost. Empty values also stop server/.env from turning HTTPS on.
+      TLS_CERT: '',
+      TLS_KEY: '',
+      MOCHI_DESKTOP_PID: String(process.pid),
     },
   });
   serverProc.on('exit', (code) => {
@@ -183,7 +192,6 @@ function getAppUrl() {
 
 function loadAppIcon() {
   if (existsSync(ICON_ICO)) return nativeImage.createFromPath(ICON_ICO);
-  if (existsSync(ICON_JPG)) return nativeImage.createFromPath(ICON_JPG);
   return nativeImage.createEmpty();
 }
 
@@ -840,6 +848,15 @@ app.whenReady().then(async () => {
     saveWindowPrefs(windowPrefs);
     moveLiveBarToDisplay(getEffectiveLiveDisplayIndex());
     return { ok: true, index: getEffectiveLiveDisplayIndex() };
+  });
+  ipcMain.handle('mochi:get-pid', () => process.pid);
+  // The server has already handed over to the updater and is closing itself. Forget it here, because
+  // stopSpawnedServer() kills its whole process tree, which would include the updater.
+  ipcMain.handle('mochi:quit-for-update', () => {
+    isQuitting = true;
+    serverProc = null;
+    setTimeout(() => app.quit(), 300);
+    return { ok: true };
   });
   ipcMain.handle('mochi:toggle-livebar', () => {
     toggleLiveBar();

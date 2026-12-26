@@ -96,6 +96,8 @@ export const DEFAULT_BLOCKED_APPS: string[] = [
   'paypal',
   'metamask',
   'ledger',
+  'ledgerlive',
+  'ledgerwallet',
   'trezor',
   'banking',
 ];
@@ -222,20 +224,90 @@ export function describePcAction(
   }
 }
 
-const BLOCKED_KEY_COMBOS = ['%{f4}', '^+{esc}', '^%{del}'];
+/** Shortcuts Mochi must never send, whatever else is held down with them. */
+const BLOCKED_CHORDS: ReadonlyArray<{ mods: string; keys: string[] }> = [
+  { mods: '%', keys: ['f4'] },
+  { mods: '^+', keys: ['esc', 'escape'] },
+  { mods: '^%', keys: ['del', 'delete'] },
+];
 
-export function isBlockedKeyCombo(keys: string): boolean {
-  const normalized = keys.replace(/\s+/g, '').toLowerCase();
-  return BLOCKED_KEY_COMBOS.some((combo) => normalized.includes(combo));
+/** Reads SendKeys syntax: modifiers apply to the next key or (group), and {KEY n} repeats a key. */
+function parseSendKeys(raw: string): Array<{ mods: Set<string>; key: string }> {
+  const s = raw.toLowerCase();
+  const chords: Array<{ mods: Set<string>; key: string }> = [];
+  const groups: Array<Set<string>> = [];
+  let pending = new Set<string>();
+  const held = () => new Set([...pending, ...groups.flatMap((g) => [...g])]);
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (/\s/.test(c)) continue;
+    if (c === '^' || c === '%' || c === '+') {
+      pending.add(c);
+    } else if (c === '(') {
+      groups.push(pending);
+      pending = new Set();
+    } else if (c === ')') {
+      groups.pop();
+      pending = new Set();
+    } else {
+      let key = c;
+      const end = c === '{' ? s.indexOf('}', i + 2) : -1;
+      if (end > 0) {
+        key = s.slice(i + 1, end).trim().split(/\s+/)[0] ?? '';
+        i = end;
+      }
+      chords.push({ mods: held(), key });
+      pending = new Set();
+    }
+  }
+  return chords;
 }
 
+export function isBlockedKeyCombo(keys: string): boolean {
+  return parseSendKeys(keys).some(({ mods, key }) =>
+    BLOCKED_CHORDS.some((b) => b.keys.includes(key) && [...b.mods].every((m) => mods.has(m))),
+  );
+}
+
+/** Names that are also (or sit inside) everyday words: "purchase", "otherwise", "revolution", "openpass". */
+const WHOLE_WORD_ONLY = new Set(['chase', 'wise', 'ledger', 'revolut', 'enpass']);
+
+function hasWord(text: string, word: string): boolean {
+  return new RegExp(`(?:^|[^a-z0-9])${word}(?:$|[^a-z0-9])`).test(text);
+}
+
+/** For app names, window titles and hostnames. */
 export function isBlockedTarget(raw: string, blocked: string[] = DEFAULT_BLOCKED_APPS): boolean {
   const lower = raw.trim().toLowerCase();
   const normalized = normalizeAppKey(lower);
   return blocked.some((b) => {
     const token = b.toLowerCase();
+    if (WHOLE_WORD_ONLY.has(token)) return hasWord(lower, token) || hasWord(normalized, token);
     return lower.includes(token) || normalized.includes(token);
   });
+}
+
+/** A search opens a results page, not a bank, so names that double as everyday words don't block one. */
+export function isBlockedQuery(query: string, blocked: string[] = DEFAULT_BLOCKED_APPS): boolean {
+  return isBlockedTarget(query, blocked.filter((b) => !WHOLE_WORD_ONLY.has(b.toLowerCase())));
+}
+
+/** Judges the host, plus any protected domain passed along in the path or query (redirect links). */
+export function isBlockedUrl(raw: string, blocked: string[] = DEFAULT_BLOCKED_APPS): boolean {
+  let url: URL;
+  try {
+    url = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`);
+  } catch {
+    return isBlockedTarget(raw, blocked);
+  }
+  if (isBlockedTarget(url.hostname, blocked)) return true;
+  let rest = `${url.pathname}${url.search}${url.hash}`.toLowerCase();
+  try {
+    rest = decodeURIComponent(rest);
+  } catch {}
+  return blocked.some((b) =>
+    new RegExp(`(?:^|[^a-z0-9])${b.toLowerCase()}\\.(?:com|co|net|org|io|app|eu|me|bank)(?![a-z0-9])`).test(rest),
+  );
 }
 
 const TERMINAL_OR_RUN_RE = /\b(?:cmd|powershell|pwsh|windowsterminal|wt|conhost|run)\b/i;
@@ -297,7 +369,13 @@ export function evaluateSafety(params: {
     };
   }
   const targetStr = String(args.name ?? args.url ?? args.query ?? '');
-  if (targetStr && isBlockedTarget(targetStr, cfg.blockedApps)) {
+  const protectedTarget =
+    args.name !== undefined
+      ? isBlockedTarget(targetStr, cfg.blockedApps)
+      : args.url !== undefined
+        ? isBlockedUrl(targetStr, cfg.blockedApps)
+        : isBlockedQuery(targetStr, cfg.blockedApps);
+  if (targetStr && protectedTarget) {
     return {
       decision: 'block',
       reason: `Blocked for safety: "${targetStr}" is on the protected password/banking blocklist.`,

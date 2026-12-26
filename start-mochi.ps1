@@ -23,10 +23,12 @@ function Test-PortOpen([int]$Port) {
   }
 }
 
+# server/.env can turn on HTTPS
+$EnvFile = Join-Path $ServerDir '.env'
+$Scheme = if ((Test-Path $EnvFile) -and (Select-String -Path $EnvFile -Pattern '^\s*TLS_CERT\s*=\s*\S' -Quiet)) { 'https' } else { 'http' }
+
 # 1. Start unified Mochi server (serves both API + built PWA on single port 8787)
 if (-not (Test-PortOpen 8787)) {
-  $env:OLLAMA_URL = if ($env:OLLAMA_URL) { $env:OLLAMA_URL } else { 'http://127.0.0.1:11434' }
-  $env:MODEL = if ($env:MODEL) { $env:MODEL } else { 'qwen3:14b' }
   $env:BIND = '127.0.0.1'
   $env:PORT = '8787'
   Start-Process -FilePath 'npx.cmd' -ArgumentList 'tsx', 'src/main.ts' -WorkingDirectory $ServerDir -WindowStyle Hidden
@@ -39,7 +41,7 @@ for ($i = 0; $i -lt 32; $i++) {
 }
 
 $token = if (Test-Path $TokenFile) { (Get-Content $TokenFile -Raw).Trim() } else { '' }
-$url = if ($token) { "http://127.0.0.1:8787/#token=$token" } else { 'http://127.0.0.1:8787/' }
+$url = if ($token) { "${Scheme}://127.0.0.1:8787/#token=$token" } else { "${Scheme}://127.0.0.1:8787/" }
 
 # 3. Open Mochi in standalone app window (Edge or Chrome)
 $edge = @(

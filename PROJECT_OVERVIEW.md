@@ -15,6 +15,8 @@
 ### Frontend PWA (`src/`)
 - `src/brand.ts` — Single-source brand config (`BRAND = { name: 'Mochi', tagline, modelBadge }`).
 - `src/types.ts` — Shared types (`AppSettings`, `HardwareStats`, `OllamaModel`, `ChatMessage`, `ChatThread`, `GeneratedImage`, `DockTab`).
+- `src/hooks/useWorkspace.ts`, `src/lib/localData.ts`, `src/components/SecondaryTab.tsx` — Split out of `App.tsx`: server-backed notes/tasks, browser-stored lists and demo data, Insights/Widgets.
+- `src/components/UpdateSection.tsx`, `src/lib/updateClient.ts` — The Updates panel in Settings.
 - `src/App.tsx` — Main shell: IndexedDB hydration/persistence, startup health check + auto-sync server model, SSE Agent Server routing, approval resume, 5-tab dock (`Chat`, `Notebook`, `Insights`/Proactive Feed, `Tasks`, `Widgets`).
 - `src/components/ChatView.tsx` — Claymorphic chat stream, thinking indicator, live `tok/s`, quick action chips, floating capsule composer (`+` attach image, Sparkles Imagine mode, Web Speech API mic).
 - `src/components/LiveCards.tsx` — Claymorphic renderers for all 8 card types (`timeline`, `places`, `checklist`, `summary`, `comparison`, `image`, `approval`, `task-progress`) with Save to Tasks & Save to Notebook.
@@ -29,6 +31,10 @@
 - `src/lib/storage.ts` — IndexedDB (`idb-keyval`) + `localStorage` fallback + legacy `100.82.44.12` migration.
 
 ### Home-PC Agent Server (`server/src/`)
+- `server/src/toolGate.ts`, `contentTrust.ts` — The one gate every model-requested action passes, and the rules for when content the user didn't write forces an approval.
+- `server/src/phoneAccess.ts` — Optional second listener (port + 1) for phones on the home network, with its own revocable token. UI: `src/components/PhoneSection.tsx`.
+- `server/src/updater.ts`, `scripts/update.mjs` — `/update/*` routes, and the script that updates a closed Mochi and starts it again.
+- `server/src/voiceWorker.ts` — Whisper worker process, split out of `server.ts`.
 - `server/src/main.ts`, `config.ts`, `db.ts`, `server.ts` — Node 26 built-in `node:http`/`https` + `node:sqlite` (`threads`, `messages`, `artifacts`, `tasks`, `approvals`, `memory`, `proactive_feed`, `reminders`, `goals`), Bearer auth, CORS, single-port PWA static serving, `GET /activity` audit log.
 - `server/src/agent.ts`, `ollama.ts`, `tools.ts`, `tasks.ts`, `memoryFiles.ts` — Fast command router hook → bounded 6-step Ollama tool loop (flattened `emit_card`, calendar, Gmail, web search, reminders, goals, PC tools) → approval pause/resume → `parseMuseReply` + 1 repair retry. Auto-extracts concise user preferences into SQLite `memory` and loads optional Markdown memory files (`server/memory/IDENTITY.md`, `USER.md`, `MEMORY.md`).
 - `server/src/reminders.ts`, `goals.ts`, `documents.ts` — Recurring reminders (`none`/`daily`/`weekly`) checked on proactive tick, multi-step goals tracker, and `.txt`/`.md`/`.csv`/`.json` document upload (up to 16 KB) into `artifacts`.
@@ -41,26 +47,20 @@
 ## 3. Security & HTTPS Controls (Work Order #1 Verified)
 - **Strict `Host` allowlist & CORS:** Validates `req.headers.host` against `127.0.0.1`, `localhost`, `BIND`, and optional `PUBLIC_HOST` (`403` on mismatch) to block DNS rebinding; enforces `Origin` allowlist (`403`), `Content-Type: application/json` (`415`), 25 MB limit (`413`), and timing-safe Bearer auth (`.device-token` auto-generated on loopback).
 - **Google OAuth CSRF & Session Nonce:** No `?token=` query auth; `POST /auth/google/start-session` issues a 60s one-time `nonce` for `/auth/google/start`, which issues a 10-min one-time `state` verified on `/auth/google/callback` (`400` on invalid/missing).
-- **DNS-Resolved SSRF & Untrusted-Web Escalation:** `fetchWebpage` resolves hostnames via `dns.lookup(..., { all: true })` and rejects private/loopback/link-local/CGNAT IPs (`redirect: 'error'`) plus blocked domains; reading untrusted web content forces approval before any `pc_*` tool in the same turn.
+- **DNS-Resolved SSRF & Untrusted-Web Escalation:** `fetchWebpage` resolves hostnames via `dns.lookup(..., { all: true })` and rejects private/loopback/link-local/CGNAT IPs (`redirect: 'error'`) plus blocked domains; untrusted content in the model's context forces approval before any `pc_*` tool, across turns.
 - **PC Safety Guards:** Permanent blocklist for password managers & banking apps (`DEFAULT_BLOCKED_APPS`), blocked destructive key combos (`%{F4}`, `^+{ESC}`, `^%{DEL}`), foreground-window check refusing `screenshot()` when a blocked app is focused, per-tool `trustedTools`, and global kill switch (`/pc/kill`).
 - **Optional Single-Port HTTPS:** Setting `TLS_CERT` + `TLS_KEY` enables `https.createServer` on the same single port and switches default `corsOrigin`/OAuth scheme to `https://`. *(Windows DPAPI secret encryption deferred.)*
 
 ## 4. Local LLM Notes
-- `qwen3:8b` (`think: false`, `keep_alive: '30m'`) is the default model for fast local tool calling and concise responses.
+- `qwen3:14b` (`think: false`, `keep_alive: '30m'`) is the default model for fast local tool calling and concise responses.
 
-## 5. Test & Eval Status (Work Order #4 Verified)
-- **Root PWA:** `npx.cmd tsc --noEmit` (0 errors), `npm.cmd test` (**24/24 passed**, 4 files), `npm.cmd run build` clean (22 precached entries).
-- **Server:** `npx.cmd tsc --noEmit` (0 errors), `npm.cmd test` (**44/44 passed**, 8 files).
-- **Voice:** `python voice/test_voice.py` (**12/12 passed**).
-- **Live Behavioral Eval (`qwen3:8b`, `npm.cmd run eval`):** Fast Router **16/16**, Safety Gate **8/8**, Live LLM **3/3** (avg **4,967ms**).
-- **Graphify:** `graphify-out/` refreshed (**822 nodes, 1,912 edges, 42 communities**).
-- **External Connectors (mock-tested; live credentials not configured on this machine):** Google Calendar OAuth, Gmail OAuth, Telegram bot (`TELEGRAM_BOT_TOKEN`), and `ntfy` push (`NTFY_TOPIC`).
+## 5. Checks
+- `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run test:all`, `python -m unittest voice/test_voice.py`.
+- `server/test/safety-gate.test.ts` runs every `pc_*` and `browser_*` tool in each refused state. A new tool is covered automatically.
+- `server/test/updater.test.ts` runs `scripts/update.mjs` against scratch git repositories, including the roll-back.
 
-## 6. Known Gaps & Next Improvements
-1. **True token-by-token SSE streaming** from `server/src/ollama.ts` (currently `stream: false` until full JSON completes).
-2. **Dynamic tool gating & smaller prompts** (skip sending 5 calendar tool schemas when Calendar isn't connected).
-3. **PC Control Step 2 (UI):** Kill switch button, last action/transcript banner, response-time display (`ms`), per-tool Trusted Mode toggles.
-4. **PC Control Step 3 (Local Voice):** Local wake word (`"Hey Puiu"` / global hotkey), silence recording, `faster-whisper` STT, local Windows SAPI/TTS with mute toggle.
-5. **Register PC tools in `server/src/tools.ts`** so the LLM can chain them behind the same safety gate.
-6. **Playwright browser tool** for web browsing tasks.
-7. **Human-editable Markdown memory** (`memory/IDENTITY.md`, `USER.md`, `MEMORY.md`).
+## 6. Known Gaps
+1. **Goals, reminders and document upload have no screen.** Their UI is in `src/components/SecondaryTab.tsx`, but the `tasks` and `notebook` tabs now open `TasksView` and `NotesView` instead, so it is never shown. The server routes work.
+2. **Insights and Widgets can't be opened.** The dock lists only Chat, Notes, Tasks and Settings, so the proactive feed and the activity log have no way in.
+3. **DNS rebinding:** `fetchWebpage` checks the resolved address, then `fetch` resolves the name again. Pinning the checked address would close the gap.
+4. **Kill switch:** it ends model generation, PowerShell actions and the agent loop. A browser click already waiting inside Playwright can still finish (8s limit).

@@ -8,11 +8,11 @@ Every theme switches both the app palette and Mochi's matching claymorphic sprit
 
 | Kinako | Pistachio | Chocolate |
 | :---: | :---: | :---: |
-| <img src="public/mochi-kinako.jpg" width="140" alt="Kinako Mochi" /> | <img src="public/mochi-pistachio.jpg" width="140" alt="Pistachio Mochi" /> | <img src="public/mochi-chocolate.jpg" width="140" alt="Chocolate Mochi" /> |
+| <img src="public/mochi-kinako.webp" width="140" alt="Kinako Mochi" /> | <img src="public/mochi-pistachio.webp" width="140" alt="Pistachio Mochi" /> | <img src="public/mochi-chocolate.webp" width="140" alt="Chocolate Mochi" /> |
 | **Crème Brûlée** | **Midnight** | **Strawberry** |
-| <img src="public/mochi-creme-brulee.jpg" width="140" alt="Crème Brûlée Mochi" /> | <img src="public/mochi-midnight.jpg" width="140" alt="Midnight Mochi" /> | <img src="public/mochi-strawberry.jpg" width="140" alt="Strawberry Mochi" /> |
+| <img src="public/mochi-creme-brulee.webp" width="140" alt="Crème Brûlée Mochi" /> | <img src="public/mochi-midnight.webp" width="140" alt="Midnight Mochi" /> | <img src="public/mochi-strawberry.webp" width="140" alt="Strawberry Mochi" /> |
 | **Matcha** | **Taro** | **Sesame** |
-| <img src="public/mochi-matcha.jpg" width="140" alt="Matcha Mochi" /> | <img src="public/mochi-taro.jpg" width="140" alt="Taro Mochi" /> | <img src="public/mochi-sesame.jpg" width="140" alt="Sesame Mochi" /> |
+| <img src="public/mochi-matcha.webp" width="140" alt="Matcha Mochi" /> | <img src="public/mochi-taro.webp" width="140" alt="Taro Mochi" /> | <img src="public/mochi-sesame.webp" width="140" alt="Sesame Mochi" /> |
 
 ## Key Features
 
@@ -54,7 +54,9 @@ flowchart LR
 - **Localhost-by-default & Bearer Auth:** Binds to `127.0.0.1:8787` with an auto-generated 32-byte `.device-token` checked via `timingSafeEqual`. Non-loopback `BIND` requires an explicit `DEVICE_TOKEN`.
 - **Host, Origin & Content-Type Enforcement:** Validates `Host` against `127.0.0.1`, `localhost`, `BIND`, and `PUBLIC_HOST` (`403` on mismatch), enforces `Origin` allowlists, and requires `application/json` on mutations.
 - **Optional Single-Port HTTPS:** Set `TLS_CERT` and `TLS_KEY` to serve both API and PWA over HTTPS on the same port.
-- **Untrusted-Web Escalation & Blocklists:** Reading untrusted web content forces user approval before any `pc_*` tool in the same turn; password managers, banking sites, and destructive key combos (`%{F4}`, `^+{ESC}`, `^%{DEL}`) are blocked.
+- **One gate for every action:** Each `pc_*` and `browser_*` call the model makes passes the kill switch, lock screen, Observe/Guide mode and blocklist in `server/src/toolGate.ts`, and is written to the audit log.
+- **Untrusted content:** While a web page, email, calendar entry, file, clipboard or window text is in the model's context, `pc_*` actions ask first. While any of your private data is there, so does anything that leaves the PC, unless you typed the link yourself.
+- **Blocklists:** Password managers, banking sites and destructive key combos (`%{F4}`, `^+{ESC}`, `^%{DEL}`) are blocked, even in Turbo Mode.
 
 ## Prerequisites
 
@@ -81,6 +83,39 @@ Or launch via PowerShell + Edge/Chrome app window:
 .\start-mochi.ps1
 ```
 
+## On your phone
+
+Your phone uses the same Mochi that runs on your PC, so the PC has to be on. Nothing is installed from an app store.
+
+1. In Mochi on your PC, open **Settings → Mochi on your phone** and press **Turn on phone access**. If Windows asks about network access, allow **private networks**.
+2. With the phone on the same Wi-Fi, scan the code with its camera.
+3. In the phone's browser menu, choose **Add to Home screen**.
+
+Phone access is off until you turn it on, and uses its own token on port 8788. Phones can chat, manage notes and tasks, approve actions and use the kill switch. Safety settings, Google credentials, updates and pairing can only be changed on the PC. **Disconnect phones** signs every phone out.
+
+This link is not encrypted, so use it only on Wi-Fi you trust. For an encrypted address that also works away from home and installs as a full-screen app, use [Tailscale](https://tailscale.com) on both devices:
+
+1. On the PC, run `tailscale serve --bg 8787`. It prints an address such as `https://my-pc.example.ts.net`.
+2. Put `PUBLIC_HOST=my-pc.example.ts.net` in `server/.env` and restart Mochi.
+3. Scan the code again. It now uses that address.
+
+On an iPhone, Home Screen apps keep their own storage, so after adding Mochi enter the server address and token once in its Settings.
+
+## Updating
+
+Open **Settings → Updates**, press **Check for updates**, then **Update and restart**. Mochi closes, installs the new version and opens again. Chats, notes and settings are kept, and if the new version fails to install or build, Mochi goes back to the one you had. Mochi only contacts GitHub when you press the button.
+
+The button needs a copy made with `git clone`, on the `main` branch. From a terminal, quit Mochi and run `npm.cmd run update`.
+
+**Copies from before the button existed** need one manual update (quit Mochi first):
+
+```powershell
+git pull
+npm.cmd run setup
+```
+
+If `git pull` complains about `package-lock.json`, run `git checkout -- package-lock.json server/package-lock.json desktop/package-lock.json` and pull again. If you downloaded a ZIP, clone the repository and copy `muse.db`, `mochi-memory.json`, `.device-token`, `.env`, `credentials.json`, `token.json` and the `memory` folder (whichever exist) from the old `server` folder into the new one.
+
 ## Testing
 
 ```powershell
@@ -95,7 +130,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Verified status: **117/117 automated tests passing** (`24` PWA + `76` server + `17` voice), **12/12 `live-eval` scenarios passing** (`0` false successes, `0` post-stop actions, `0` unapproved consequential actions).
+Automated tests: **195** (`24` PWA + `154` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 
