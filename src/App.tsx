@@ -196,8 +196,10 @@ export default function App() {
           connected: Boolean(res.ok && res.ollamaOk !== false),
           pingMs: res.ok ? pingMs : null,
         }));
-        if (res.ok && res.model && res.model !== settings.model) {
-          setSettings((prev) => ({ ...prev, model: res.model! }));
+        const serverModel = res.ok ? res.model : undefined;
+        if (serverModel) {
+          // Compares with the current model, so picking one in Settings doesn't need to rerun this check.
+          setSettings((prev) => (prev.model === serverModel ? prev : { ...prev, model: serverModel }));
         }
       });
     } else {

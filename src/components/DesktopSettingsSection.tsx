@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Monitor, Play, Sparkles, Trash2 } from 'lucide-react';
 import type { DesktopWindowPrefs, DisplayInfo } from '../types';
 import {
@@ -39,10 +39,13 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const isDesktop = Boolean(typeof window !== 'undefined' && window.mochiDesktop?.isDesktop);
-  const headers: HeadersInit = {
-    'Content-Type': 'application/json',
-    ...(deviceToken ? { Authorization: `Bearer ${deviceToken}` } : {}),
-  };
+  const headers = useMemo<HeadersInit>(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(deviceToken ? { Authorization: `Bearer ${deviceToken}` } : {}),
+    }),
+    [deviceToken],
+  );
   const base = agentServerUrl.replace(/\/+$/, '');
 
   useEffect(() => {
@@ -58,7 +61,7 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
       })
       .catch(() => {});
     void apiListRoutines(base, deviceToken).then(setRoutines).catch(() => {});
-  }, [base, deviceToken, isDesktop]);
+  }, [base, deviceToken, headers, isDesktop]);
 
   const updatePrefs = async (patch: Partial<DesktopWindowPrefs>) => {
     setPrefs((prev) => ({ ...prev, ...patch }));
