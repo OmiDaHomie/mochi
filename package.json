@@ -11,7 +11,7 @@
     "setup": "npm install && npm --prefix server install && npm --prefix desktop install && npm run build",
     "server": "npm --prefix server start",
     "desktop": "npm --prefix desktop start",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "update": "node scripts/update.mjs",
     "typecheck": "tsc --noEmit && tsc -p server/tsconfig.json --noEmit",
     "test:all": "vitest run && npm --prefix server test"
