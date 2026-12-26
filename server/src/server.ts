@@ -59,6 +59,7 @@ import {
   type PcToolName,
 } from './pc/safety.ts';
 import { createPlatformAdapter } from './pc/windows.ts';
+import { homeNetworkAddresses, type PhoneAccess } from './phoneAccess.ts';
 import { createUpdater, type Updater } from './updater.ts';
 import { isVoiceRecording, listenWithWarmWorker, startManualVoiceRecording, stopManualVoiceRecording } from './voiceWorker.ts';
 
@@ -137,6 +138,7 @@ export type AppConfig = Pick<Config, 'deviceToken' | 'corsOrigin' | 'ollamaUrl' 
   tlsCert?: string;
   tlsKey?: string;
   updater?: Updater;
+  phoneAccess?: PhoneAccess;
 };
 
 export type VoiceIntent = 'command' | 'ignore' | 'approve' | 'deny';
@@ -194,8 +196,11 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
   const updater = config.updater ?? createUpdater();
   const scheme = config.tlsCert && config.tlsKey ? 'https' : 'http';
 
-  const handler = async (req: IncomingMessage, res: ServerResponse) => {
-    if (!isAllowedHost(req, allowedHosts)) {
+  const phone = config.phoneAccess;
+  const handler = async (req: IncomingMessage, res: ServerResponse, overLan = false) => {
+    // Phones reach the LAN listener by IP address. Any other name there is a rebinding attempt.
+    const hosts = overLan ? new Set(homeNetworkAddresses().map((a) => a.address)) : allowedHosts;
+    if (!isAllowedHost(req, hosts)) {
       return json(res, 403, { error: 'host not allowed' });
     }
 
@@ -219,10 +224,16 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') return void res.writeHead(204).end();
 
-    const isGoogleCallback = req.method === 'GET' && parsedUrl.pathname === '/auth/google/callback';
-    const isGoogleStart = req.method === 'GET' && parsedUrl.pathname === '/auth/google/start';
+    const isGoogleCallback = !overLan && req.method === 'GET' && parsedUrl.pathname === '/auth/google/callback';
+    const isGoogleStart = !overLan && req.method === 'GET' && parsedUrl.pathname === '/auth/google/start';
     if (!isGoogleCallback && !isGoogleStart) {
-      if (!authorized(req, config.deviceToken)) return json(res, 401, { error: 'unauthorized' });
+      const phoneToken = phone?.token() ?? null;
+      const fromPhone = phoneToken !== null && authorized(req, phoneToken);
+      // The LAN link is unencrypted, so the PC's own token is never accepted there.
+      if (!fromPhone && (overLan || !authorized(req, config.deviceToken))) return json(res, 401, { error: 'unauthorized' });
+      if (fromPhone && isPcOnlyRoute(req.method ?? 'GET', parsedUrl.pathname)) {
+        return json(res, 403, { error: 'Change this in Mochi on your PC.' });
+      }
     }
 
     try {
@@ -250,17 +261,29 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
     }
   };
 
+  phone?.attach((req, res) => void handler(req, res, true));
+
   if (config.tlsCert && config.tlsKey) {
     return createHttpsServer(
       { cert: readFileSync(config.tlsCert), key: readFileSync(config.tlsKey) },
-      handler,
+      (req, res) => void handler(req, res),
     ) as unknown as Server;
   }
-  return createServer(handler);
+  return createServer((req, res) => void handler(req, res));
+}
+
+/** Safety rules, credentials, updates and pairing stay on the PC, so a lost phone can't loosen them. */
+function isPcOnlyRoute(method: string, pathname: string): boolean {
+  if (pathname === '/phone' || pathname.startsWith('/phone/')) return true;
+  return (
+    method !== 'GET' &&
+    ['/pc/safety', '/pc/live/permissions', '/auth/google/credentials', '/update/check', '/update/apply'].includes(pathname)
+  );
 }
 
 interface RouteCtx {
   updater: Updater;
+  phoneAccess?: PhoneAccess;
   ollamaUrl: string;
   model: string;
   bind?: string;
@@ -809,6 +832,13 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     const deleted = deleteWorkspaceTask(db, decodeURIComponent(parts[2]));
     if (!deleted) throw new HttpError(404, 'task not found');
     return json(res, 200, { ok: true, deleted: true });
+  }
+  if (config.phoneAccess && parts[0] === 'phone') {
+    if (req.method === 'GET' && parts.length === 1) return json(res, 200, config.phoneAccess.status());
+    if (req.method === 'POST' && parts.length === 2 && (parts[1] === 'enable' || parts[1] === 'disable' || parts[1] === 'rotate')) {
+      await readJson(req);
+      return json(res, 200, await config.phoneAccess[parts[1]]());
+    }
   }
   // Updates: only ever started by a person pressing the button. Not a model tool, and never automatic.
   if (req.method === 'GET' && pathname === '/update/status') {

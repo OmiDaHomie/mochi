@@ -32,6 +32,7 @@
 
 ### Home-PC Agent Server (`server/src/`)
 - `server/src/toolGate.ts`, `contentTrust.ts` — The one gate every model-requested action passes, and the rules for when content the user didn't write forces an approval.
+- `server/src/phoneAccess.ts` — Optional second listener (port + 1) for phones on the home network, with its own revocable token. UI: `src/components/PhoneSection.tsx`.
 - `server/src/updater.ts`, `scripts/update.mjs` — `/update/*` routes, and the script that updates a closed Mochi and starts it again.
 - `server/src/voiceWorker.ts` — Whisper worker process, split out of `server.ts`.
 - `server/src/main.ts`, `config.ts`, `db.ts`, `server.ts` — Node 26 built-in `node:http`/`https` + `node:sqlite` (`threads`, `messages`, `artifacts`, `tasks`, `approvals`, `memory`, `proactive_feed`, `reminders`, `goals`), Bearer auth, CORS, single-port PWA static serving, `GET /activity` audit log.

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { MuseAvatar } from './MuseAvatar';
 import { DesktopSettingsSection } from './DesktopSettingsSection';
+import { PhoneSection, isOnHomePc } from './PhoneSection';
 import { UpdateSection } from './UpdateSection';
 import { BRAND } from '../brand';
 import { checkServerHealth } from '../lib/agentClient';
@@ -201,8 +202,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         headers,
         body: JSON.stringify({ trustedTools: nextTrusted }),
       });
-      if (!res.ok) throw new Error(`Save failed (${res.status})`);
-      const data = (await res.json().catch(() => null)) as PcSafetyStatus | null;
+      const data = (await res.json().catch(() => null)) as (PcSafetyStatus & { error?: string }) | null;
+      if (!res.ok) throw new Error(data?.error ?? `Save failed (${res.status})`);
       if (data && Array.isArray(data.trustedTools)) {
         setTrustedTools(data.trustedTools);
       }
@@ -437,7 +438,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             deviceToken={settings.deviceToken}
           />
 
-          <UpdateSection agentServerUrl={settings.agentServerUrl} deviceToken={settings.deviceToken} />
+          {isOnHomePc() && (
+            <>
+              <PhoneSection agentServerUrl={settings.agentServerUrl} deviceToken={settings.deviceToken} />
+              <UpdateSection agentServerUrl={settings.agentServerUrl} deviceToken={settings.deviceToken} />
+            </>
+          )}
 
           {/* Card 0: Flavour Theme */}
           <section className={cardClass}>
@@ -841,9 +847,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         headers,
                         body: JSON.stringify({ turboMode: next }),
                       });
-                      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                    } catch {
+                      const data = (await res.json().catch(() => null)) as { error?: string } | null;
+                      if (!res.ok) throw new Error(data?.error ?? `Save failed (${res.status})`);
+                    } catch (err) {
                       setPcStatus((prev) => ({ ...(prev ?? {}), turboMode: !next }));
+                      setPcFeedback({ ok: false, message: err instanceof Error ? err.message : 'Unable to update PC safety' });
                     }
                   }}
                   label="Turbo Mode"

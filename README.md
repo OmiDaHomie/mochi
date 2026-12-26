@@ -83,6 +83,24 @@ Or launch via PowerShell + Edge/Chrome app window:
 .\start-mochi.ps1
 ```
 
+## On your phone
+
+Your phone uses the same Mochi that runs on your PC, so the PC has to be on. Nothing is installed from an app store.
+
+1. In Mochi on your PC, open **Settings → Mochi on your phone** and press **Turn on phone access**. If Windows asks about network access, allow **private networks**.
+2. With the phone on the same Wi-Fi, scan the code with its camera.
+3. In the phone's browser menu, choose **Add to Home screen**.
+
+Phone access is off until you turn it on, and uses its own token on port 8788. Phones can chat, manage notes and tasks, approve actions and use the kill switch. Safety settings, Google credentials, updates and pairing can only be changed on the PC. **Disconnect phones** signs every phone out.
+
+This link is not encrypted, so use it only on Wi-Fi you trust. For an encrypted address that also works away from home and installs as a full-screen app, use [Tailscale](https://tailscale.com) on both devices:
+
+1. On the PC, run `tailscale serve --bg 8787`. It prints an address such as `https://my-pc.example.ts.net`.
+2. Put `PUBLIC_HOST=my-pc.example.ts.net` in `server/.env` and restart Mochi.
+3. Scan the code again. It now uses that address.
+
+On an iPhone, Home Screen apps keep their own storage, so after adding Mochi enter the server address and token once in its Settings.
+
 ## Updating
 
 Open **Settings → Updates**, press **Check for updates**, then **Update and restart**. Mochi closes, installs the new version and opens again. Chats, notes and settings are kept, and if the new version fails to install or build, Mochi goes back to the one you had. Mochi only contacts GitHub when you press the button.
@@ -112,7 +130,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **188** (`24` PWA + `147` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **195** (`24` PWA + `154` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 
