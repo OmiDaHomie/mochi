@@ -17,7 +17,14 @@ export interface ChatRequest {
   messages: StoredMessage[];
   tools: boolean;
   onToken?: (delta: string) => void;
+  /** Aborts the generation, used by the kill switch. */
+  signal?: AbortSignal;
 }
+
+const CHAT_TIMEOUT_MS = 90_000;
+const chatSignal = (signal?: AbortSignal) =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(CHAT_TIMEOUT_MS)]) : AbortSignal.timeout(CHAT_TIMEOUT_MS);
+
 export type ChatFn = (req: ChatRequest) => Promise<StoredMessage>;
 
 export function isOpenAiCompatUrl(url: string): boolean {
@@ -66,6 +73,7 @@ async function openAiChat(
   messages: StoredMessage[],
   activeTools: typeof OLLAMA_TOOLS | undefined,
   onToken?: (delta: string) => void,
+  signal?: AbortSignal,
 ): Promise<StoredMessage> {
   const base = baseUrl.replace(/\/+$/, '');
   const useStream = Boolean(onToken);
@@ -74,7 +82,7 @@ async function openAiChat(
     res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(90_000),
+      signal: chatSignal(signal),
       body: JSON.stringify({
         model,
         messages: toOpenAiMessages(messages),
@@ -189,7 +197,7 @@ async function openAiChat(
 }
 
 export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
-  return async ({ messages, tools, onToken }) => {
+  return async ({ messages, tools, onToken, signal }) => {
     const calOk = isCalendarConfigured();
     const gmailOk = isGmailConfigured();
     const activeTools = tools
@@ -201,7 +209,7 @@ export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
       : undefined;
 
     if (isOpenAiCompatUrl(ollamaUrl)) {
-      return openAiChat(ollamaUrl, model, messages, activeTools, onToken);
+      return openAiChat(ollamaUrl, model, messages, activeTools, onToken, signal);
     }
 
     const useStream = Boolean(onToken);
@@ -210,7 +218,7 @@ export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
       res = await fetch(`${ollamaUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(90_000),
+        signal: chatSignal(signal),
         body: JSON.stringify({
           model,
           messages,

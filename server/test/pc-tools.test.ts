@@ -76,7 +76,7 @@ describe('fetchWebpage SSRF & blocklist', () => {
       'http://192.168.1.10/admin',
       'http://10.0.0.1/secret',
       'http://169.254.169.254/latest/meta-data/',
-      'http://100.82.44.12:8787/health',
+      'http://100.64.0.12:8787/health',
       'http://[::1]:8787/',
       'https://my.1password.com/vault',
       'https://www.chase.com/login',

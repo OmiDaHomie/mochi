@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
 import { isPrivateOrLocalIp } from './browser.ts';
 import { getLiveConfig } from './overlayBus.ts';
-import { isBlockedTarget } from './safety.ts';
+import { isBlockedUrl } from './safety.ts';
 
 let context: BrowserContext | null = null;
 let page: Page | null = null;
@@ -37,7 +37,7 @@ export async function validateBrowserUrl(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Only http and https URLs are allowed.');
   }
-  if (isBlockedTarget(parsed.hostname) || isBlockedTarget(parsed.toString())) {
+  if (isBlockedUrl(parsed.toString())) {
     throw new Error(`Blocked for safety: "${parsed.hostname}" is on the protected password/banking blocklist.`);
   }
   if (isPrivateOrLocalIp(parsed.hostname)) {
@@ -182,7 +182,7 @@ export async function browserRead(): Promise<{
     throw new Error('No browser page is open yet. Call browser_open first.');
   }
   const url = page.url();
-  if (isBlockedTarget(url)) {
+  if (isBlockedUrl(url)) {
     throw new Error('Blocked for safety: current page is on the protected blocklist.');
   }
   const title = await page.title();

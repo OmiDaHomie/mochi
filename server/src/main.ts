@@ -1,9 +1,16 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { loadConfig } from './config.ts';
 import { openDb } from './db.ts';
 import { ollamaChat } from './ollama.ts';
 import { startProactiveScheduler } from './proactive.ts';
-import { createApp, warmVoiceWorker } from './server.ts';
+import { createApp } from './server.ts';
 import { isTelegramConfigured, startTelegramPolling } from './telegram.ts';
+import { warmVoiceWorker } from './voiceWorker.ts';
+
+// Settings from server/.env; anything already set in the environment wins.
+const envFile = resolve(import.meta.dirname, '..', '.env');
+if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 let config;
 try {

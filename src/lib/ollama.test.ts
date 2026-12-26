@@ -57,7 +57,7 @@ describe('testConnection', () => {
       )
     );
 
-    const res = await testConnection('http://100.82.44.12:11434/');
+    const res = await testConnection('http://100.64.0.12:11434/');
     expect(res.ok).toBe(true);
     expect(res.version).toBe('v0.5.1');
     expect(res.pingMs).toBeGreaterThanOrEqual(1);
@@ -66,7 +66,7 @@ describe('testConnection', () => {
   it('returns ok: false with error message when host is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Failed to fetch')));
 
-    const res = await testConnection('http://100.82.44.12:11434');
+    const res = await testConnection('http://100.64.0.12:11434');
     expect(res.ok).toBe(false);
     expect(res.error).toContain('Failed to fetch');
   });
@@ -96,7 +96,7 @@ describe('fetchModels', () => {
       )
     );
 
-    const models = await fetchModels('100.82.44.12:11434');
+    const models = await fetchModels('100.64.0.12:11434');
     expect(models).toEqual([
       {
         name: 'muse-glimmer:30b',
@@ -145,7 +145,7 @@ describe('streamChat', () => {
 
     const deltas: string[] = [];
     const result = await streamChat({
-      host: 'http://100.82.44.12:11434',
+      host: 'http://100.64.0.12:11434',
       model: 'muse-glimmer:30b',
       messages: [{ role: 'user', content: 'Plan Kyoto' }],
       stream: true,
@@ -163,7 +163,7 @@ describe('streamChat', () => {
 
     let streamed = '';
     const result = await streamChat({
-      host: 'http://100.82.44.12:11434',
+      host: 'http://100.64.0.12:11434',
       model: 'muse-glimmer:30b',
       messages: [{ role: 'user', content: 'Plan a Kyoto itinerary' }],
       stream: true,
@@ -183,7 +183,7 @@ describe('streamChat', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const result = await streamChat({
-      host: 'http://100.82.44.12:11434',
+      host: 'http://100.64.0.12:11434',
       model: 'muse-glimmer:30b',
       messages: [{ role: 'user', content: 'Plan a quiet Saturday in Lisbon' }],
       stream: true,

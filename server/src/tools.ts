@@ -36,6 +36,8 @@ export interface Tool {
   parameters: { type: 'object'; properties: Record<string, { type: string; description: string }>; required: string[] };
   /** Must be true for anything that sends, pays or books. The loop pauses for user approval before `run`. */
   requiresApproval: boolean;
+  /** True when `run` writes its own audit entry (tools that go through executePcAction). */
+  selfAudited?: boolean;
   run(args: Record<string, unknown>, ctx: ToolContext): unknown;
 }
 
@@ -647,6 +649,7 @@ function pcTool(
     description,
     parameters: { type: 'object', properties, required },
     requiresApproval: APPROVAL_REQUIRED_TOOLS.has(pcName),
+    selfAudited: true,
     run(args, ctx) {
       return executePcAction({
         tool: pcName,
@@ -670,7 +673,7 @@ function pcTools(): Tool[] {
     pcTool('open_url', "Open a URL in the user's OWN default desktop browser (where they are already signed in, e.g. Gmail, YouTube). Use this whenever the user asks to open a website.", { url: { type: 'string', description: 'URL to open' } }, ['url']),
     pcTool('web_search', 'Open a web search in the default desktop browser.', { query: { type: 'string', description: 'Search query' } }, ['query']),
     pcTool('type_text', 'Type text into the currently focused desktop window.', { text: { type: 'string', description: 'Text to type' } }, ['text']),
-    pcTool('press_keys', 'Send a key combination (e.g. ctrl+c, alt+tab).', { keys: { type: 'string', description: 'Key combo' } }, ['keys']),
+    pcTool('press_keys', 'Send a key combination in SendKeys syntax: ^ is Ctrl, % is Alt, + is Shift, named keys go in braces.', { keys: { type: 'string', description: 'e.g. "^c" (Ctrl+C), "%{TAB}" (Alt+Tab), "{ENTER}"' } }, ['keys']),
     pcTool(
       'click',
       'Click the mouse at screen coordinates (x, y).',

@@ -45,9 +45,9 @@ describe('checkServerHealth', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    const res = await checkServerHealth('http://100.82.44.12:8787/', 'secret-tok');
+    const res = await checkServerHealth('http://100.64.0.12:8787/', 'secret-tok');
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://100.82.44.12:8787/health',
+      'http://100.64.0.12:8787/health',
       expect.objectContaining({
         method: 'GET',
         headers: { Authorization: 'Bearer secret-tok' },
@@ -73,7 +73,7 @@ describe('streamAgentChat', () => {
     let chips: string[] = [];
 
     const res = await streamAgentChat({
-      url: 'http://100.82.44.12:8787',
+      url: 'http://100.64.0.12:8787',
       token: 'dev-token-123',
       text: 'Find a quiet cafe',
       onSay: (d) => says.push(d),
@@ -103,7 +103,7 @@ describe('respondToApproval', () => {
 
     const says: string[] = [];
     const res = await respondToApproval({
-      url: 'http://100.82.44.12:8787',
+      url: 'http://100.64.0.12:8787',
       token: 'dev-token-123',
       approvalId: 'appr-42',
       approve: true,
@@ -113,7 +113,7 @@ describe('respondToApproval', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'http://100.82.44.12:8787/approvals/appr-42',
+      'http://100.64.0.12:8787/approvals/appr-42',
       expect.objectContaining({
         method: 'POST',
         headers: {

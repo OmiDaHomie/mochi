@@ -43,7 +43,10 @@ for (const [i, p] of PROMPTS.entries()) {
     const msg = await real(req);
     for (const c of msg.tool_calls ?? []) {
       if (isValidToolCall(c)) seen.push(c.function.name);
-      else invalidCalls++, seen.push(`INVALID(${JSON.stringify(c).slice(0, 80)})`);
+      else {
+        invalidCalls++;
+        seen.push(`INVALID(${JSON.stringify(c).slice(0, 80)})`);
+      }
     }
     return msg;
   };
@@ -60,7 +63,10 @@ for (const [i, p] of PROMPTS.entries()) {
     continue;
   }
   const hit = p.expectTool ? seen.includes(p.expectTool) : true;
-  if (p.expectTool) toolExpected++, hit && toolHits++;
+  if (p.expectTool) {
+    toolExpected++;
+    if (hit) toolHits++;
+  }
   const quality = result.status === 'complete' ? result.quality : 'paused';
   if (quality === 'valid') cardValid++;
   if (quality === 'repaired') cardRepaired++;

@@ -4,7 +4,7 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult } from './platform.ts';
-import { isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
+import { getKillSignal, isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -15,6 +15,7 @@ async function runPs(script: string, extraEnv: Record<string, string> = {}): Pro
     ['-NoProfile', '-NonInteractive', '-Command', script],
     {
       timeout: 10_000,
+      signal: getKillSignal(), // the kill switch ends the script mid-run
       windowsHide: true,
       env: { ...process.env, ...extraEnv },
     },
@@ -49,15 +50,17 @@ export class WindowsPlatformAdapter implements PlatformAdapter {
     const script = `
 $target = $env:MOCHI_APP
 $friendly = $env:MOCHI_FRIENDLY
-$candidates = @(
-  $target,
-  "$env:ProgramFiles\\Google\\Chrome\\Application\\$target.exe",
-  "\${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\$target.exe",
-  "$env:LOCALAPPDATA\\Google\\Chrome\\Application\\$target.exe",
-  "$env:ProgramFiles\\Mozilla Firefox\\$target.exe",
-  "$env:LOCALAPPDATA\\Programs\\Microsoft VS Code\\Code.exe",
-  "$env:APPDATA\\Spotify\\Spotify.exe"
-)
+$knownPaths = @{
+  'chrome' = @(
+    "$env:ProgramFiles\\Google\\Chrome\\Application\\chrome.exe",
+    "\${env:ProgramFiles(x86)}\\Google\\Chrome\\Application\\chrome.exe",
+    "$env:LOCALAPPDATA\\Google\\Chrome\\Application\\chrome.exe"
+  )
+  'firefox' = @("$env:ProgramFiles\\Mozilla Firefox\\firefox.exe")
+  'code' = @("$env:LOCALAPPDATA\\Programs\\Microsoft VS Code\\Code.exe")
+  'spotify' = @("$env:APPDATA\\Spotify\\Spotify.exe")
+}
+$candidates = @($knownPaths[$target])
 $found = $null
 foreach ($c in $candidates) {
   if ($c -and (Test-Path $c)) { $found = $c; break }
@@ -83,23 +86,34 @@ throw "Could not find installed application '$friendly'."
 
   async closeApp(name: string) {
     const spec = resolveAppSpec(name);
+    // Ask windows to close, as clicking X would, so the app can offer to save. Only windowless processes are stopped.
     const script = `
 $proc = $env:MOCHI_PROC
 $friendly = $env:MOCHI_FRIENDLY
-$byName = Get-Process -Name $proc -ErrorAction SilentlyContinue
-if ($byName) {
-  $byName | Stop-Process -ErrorAction Stop
+$procs = @(Get-Process -Name $proc -ErrorAction SilentlyContinue)
+if ($procs.Count -eq 0) {
+  $procs = @(Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle -like "*$friendly*" })
+}
+if ($procs.Count -eq 0) { throw "Could not find running app '$friendly'." }
+$windowed = @($procs | Where-Object { $_.MainWindowHandle -ne 0 })
+if ($windowed.Count -eq 0) {
+  $procs | Stop-Process -ErrorAction Stop
+  Write-Output 'closed'
   exit 0
 }
-$byTitle = Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle -like "*$friendly*" }
-if ($byTitle) {
-  $byTitle | ForEach-Object { $_.CloseMainWindow() | Out-Null }
-  exit 0
+$windowed | ForEach-Object { $_.CloseMainWindow() | Out-Null }
+for ($i = 0; $i -lt 12; $i++) {
+  Start-Sleep -Milliseconds 250
+  $open = @($windowed | Where-Object { $_.Refresh(); -not $_.HasExited -and $_.MainWindowHandle -ne 0 })
+  if ($open.Count -eq 0) { Write-Output 'closed'; exit 0 }
 }
-throw "Could not find running app '$friendly'."
+Write-Output 'waiting'
 `;
-    await runPs(script, { MOCHI_PROC: spec.winProcess, MOCHI_FRIENDLY: spec.friendly });
-    return { ok: true, resolved: spec.friendly, message: `Closed ${spec.friendly}.` };
+    const out = await runPs(script, { MOCHI_PROC: spec.winProcess, MOCHI_FRIENDLY: spec.friendly });
+    const message = out.endsWith('waiting')
+      ? `Asked ${spec.friendly} to close, but it's still open. It may be asking you to save.`
+      : `Closed ${spec.friendly}.`;
+    return { ok: true, resolved: spec.friendly, message };
   }
 
   async focusApp(name: string) {

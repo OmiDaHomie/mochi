@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { rankUiElements, verifyActionOutcome } from '../live/verifier.ts';
 import { emitOverlay } from './overlayBus.ts';
 import type { PlatformAdapter } from './platform.ts';
-import { isBlockedTarget } from './safety.ts';
+import { isBlockedTarget, isKillSwitchActive } from './safety.ts';
 import { createPlatformAdapter } from './windows.ts';
 
 export interface UiElement {
@@ -34,7 +34,7 @@ export interface InspectWindowResult {
 let uiaWorker: ChildProcess | null = null;
 let uiaReady = false;
 let uiaStdoutBuf = '';
-let uiaReadyWaiters: Array<() => void> = [];
+const uiaReadyWaiters: Array<() => void> = [];
 let uiaPending: { resolve: (r: Record<string, unknown>) => void; timer: ReturnType<typeof setTimeout> } | null = null;
 let uiaQueue: Promise<unknown> = Promise.resolve();
 let lastSnapshot: InspectWindowResult | null = null;
@@ -364,6 +364,9 @@ export async function clickUiElement(
   if (prevEl && (Math.abs(el.x - prevEl.x) > 30 || Math.abs(el.y - prevEl.y) > 30)) {
     return { ok: false, stale: true, error: 'Window changed since last snapshot — inspect again first.' };
   }
+
+  // Inspecting takes a moment, so look again right before touching anything.
+  if (isKillSwitchActive()) return { ok: false, blocked: true, error: 'Kill switch is active — action cancelled.' };
 
   emitOverlay({
     kind: 'cursor',

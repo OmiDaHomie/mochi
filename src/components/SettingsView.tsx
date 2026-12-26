@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { MuseAvatar } from './MuseAvatar';
 import { DesktopSettingsSection } from './DesktopSettingsSection';
+import { UpdateSection } from './UpdateSection';
 import { BRAND } from '../brand';
 import { checkServerHealth } from '../lib/agentClient';
 import { fetchModels, testConnection } from '../lib/ollama';
@@ -435,6 +436,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             agentServerUrl={settings.agentServerUrl}
             deviceToken={settings.deviceToken}
           />
+
+          <UpdateSection agentServerUrl={settings.agentServerUrl} deviceToken={settings.deviceToken} />
 
           {/* Card 0: Flavour Theme */}
           <section className={cardClass}>
