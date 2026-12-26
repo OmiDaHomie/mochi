@@ -78,9 +78,11 @@ function writeResult(result) {
 function inspect({ fetch }) {
   const base = { supported: false, canUpdate: false, behind: 0, commits: [], lastResult: readLastResult() };
   const no = (reason, extra = {}) => ({ ...base, ...extra, reason });
-  let top;
+  let prefix;
   try {
-    top = realpathSync(git('rev-parse', '--show-toplevel'));
+    // Where ROOT sits inside its repository: empty at the top. Comparing paths instead breaks on Windows, where one
+    // folder can be spelled several ways (C:\\Users\\RUNNER~1 and C:\\Users\\runneradmin).
+    prefix = git('rev-parse', '--show-prefix');
   } catch (e) {
     return no(
       e.code === 'ENOENT'
@@ -88,8 +90,7 @@ function inspect({ fetch }) {
         : 'This copy of Mochi was not installed with git clone, so it cannot update itself. Clone the repository once to get updates.',
     );
   }
-  const same = process.platform === 'win32' ? top.toLowerCase() === ROOT.toLowerCase() : top === ROOT;
-  if (!same) return no('Mochi is inside another git repository, so it cannot update itself.');
+  if (prefix) return no('Mochi is inside another git repository, so it cannot update itself.');
 
   const current = commitInfo('HEAD');
   const branch = git('rev-parse', '--abbrev-ref', 'HEAD');

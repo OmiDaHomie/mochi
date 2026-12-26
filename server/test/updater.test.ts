@@ -102,6 +102,9 @@ describe('scripts/update.mjs', { timeout: 120_000 }, () => {
     expect(check()).toMatchObject({ supported: false, reason: expect.stringContaining('feature') });
 
     rmSync(join(copy, '.git'), { recursive: true, force: true });
+    git(tmp, 'init', '-q');
+    expect(check()).toMatchObject({ supported: false, reason: expect.stringContaining('another git repository') });
+    rmSync(join(tmp, '.git'), { recursive: true, force: true });
     expect(check()).toMatchObject({ supported: false, reason: expect.stringContaining('git clone') });
   });
 
