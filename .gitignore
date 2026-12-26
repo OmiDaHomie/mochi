@@ -11,6 +11,7 @@ voice/__pycache__/
 !.env.example
 .device-token*
 server/phone-access.json
+server/models/
 credentials.json
 token.json
 *.pem

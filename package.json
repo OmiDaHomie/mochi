@@ -12,6 +12,7 @@
     "server": "npm --prefix server start",
     "desktop": "npm --prefix desktop start",
     "lint": "eslint . --max-warnings 0",
+    "loyal": "node scripts/loyal.mjs",
     "update": "node scripts/update.mjs",
     "typecheck": "tsc --noEmit && tsc -p server/tsconfig.json --noEmit",
     "test:all": "vitest run && npm --prefix server test"

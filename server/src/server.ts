@@ -18,7 +18,7 @@ import { getMessages } from './db.ts';
 import { saveUploadedDocument } from './documents.ts';
 import { createGoal, deleteGoal, listGoals, updateGoalStep } from './goals.ts';
 import { isNtfyConfigured } from './notifier.ts';
-import { ollamaStatus } from './ollama.ts';
+import { ollamaStatus, type ModelStatus } from './ollama.ts';
 import {
   listProactiveFeed,
   runConflictWatcher,
@@ -139,6 +139,8 @@ export type AppConfig = Pick<Config, 'deviceToken' | 'corsOrigin' | 'ollamaUrl' 
   tlsKey?: string;
   updater?: Updater;
   phoneAccess?: PhoneAccess;
+  /** Set when something other than Ollama runs the model. */
+  modelStatus?: () => Promise<ModelStatus>;
 };
 
 export type VoiceIntent = 'command' | 'ignore' | 'approve' | 'deny';
@@ -284,6 +286,7 @@ function isPcOnlyRoute(method: string, pathname: string): boolean {
 interface RouteCtx {
   updater: Updater;
   phoneAccess?: PhoneAccess;
+  modelStatus?: () => Promise<ModelStatus>;
   ollamaUrl: string;
   model: string;
   bind?: string;
@@ -863,7 +866,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     return json(res, 202, { ok: true, restarting: desktopPid ? 'desktop' : 'server' });
   }
   if (req.method === 'GET' && pathname === '/health') {
-    const ollama = await ollamaStatus(config.ollamaUrl, config.model);
+    const ollama = await (config.modelStatus?.() ?? ollamaStatus(config.ollamaUrl, config.model));
     return json(res, 200, {
       ok: true,
       model: config.model,
