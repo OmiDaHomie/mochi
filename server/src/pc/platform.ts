@@ -10,6 +10,13 @@ export interface SystemInfoResult {
   batteryPercent: number | null;
 }
 
+export interface WindowTarget {
+  /** Window handle, as a decimal string. */
+  handle: string;
+  app: string;
+  title: string;
+}
+
 export interface PlatformAdapter {
   readonly os: 'windows' | 'macos';
   openApp(name: string): Promise<{ ok: boolean; resolved: string; message: string }>;
@@ -25,6 +32,10 @@ export interface PlatformAdapter {
   mediaControl(action: MediaAction): Promise<{ ok: boolean; action: MediaAction; message: string }>;
   systemInfo(): Promise<SystemInfoResult>;
   discoverInstalledApps(): Promise<string[]>;
+  /** The window the person is working in: the front one, or the one right behind Mochi's own windows. */
+  typingTarget?(): Promise<WindowTarget | null>;
+  /** Brings a window to the front. False when it is gone or Windows refuses. */
+  focusWindow?(handle: string): Promise<boolean>;
 }
 
 export interface AppSpec {

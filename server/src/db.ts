@@ -73,6 +73,11 @@ export function openDb(path: string): Db {
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id, id);
     CREATE INDEX IF NOT EXISTS proactive_feed_created ON proactive_feed(created_at DESC);
   `);
+  const approvalCols = new Set(
+    (db.prepare('PRAGMA table_info(approvals)').all() as Array<{ name: string }>).map((c) => c.name),
+  );
+  if (!approvalCols.has('card_json')) db.exec('ALTER TABLE approvals ADD COLUMN card_json TEXT');
+  if (!approvalCols.has('target_json')) db.exec('ALTER TABLE approvals ADD COLUMN target_json TEXT');
   const taskCols = new Set(
     (db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>).map((c) => c.name),
   );
@@ -81,7 +86,43 @@ export function openDb(path: string): Db {
   if (!taskCols.has('steps')) db.exec("ALTER TABLE tasks ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'");
   if (!taskCols.has('result')) db.exec('ALTER TABLE tasks ADD COLUMN result TEXT');
   if (!taskCols.has('updated_at')) db.exec('ALTER TABLE tasks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0');
+  rescueHiddenItems(db);
   return db;
+}
+
+/**
+ * Chat used to save tasks, notes and goals in tables no screen shows. Copies them, once, to the ones people see.
+ * The old tables stay as they are.
+ */
+function rescueHiddenItems(db: Db): void {
+  const { user_version } = db.prepare('PRAGMA user_version').get() as { user_version: number };
+  if (user_version >= 1) return;
+  db.exec('BEGIN');
+  try {
+    db.exec(`
+      INSERT OR IGNORE INTO workspace_tasks (id, title, done, priority, due_date, created_at, updated_at)
+        SELECT id, title, done, 'med', due, created_at, created_at FROM tasks WHERE prompt IS NULL;
+      INSERT OR IGNORE INTO notes (id, kind, title, body, tags_json, pinned, created_at, updated_at)
+        SELECT id, 'note', title, content, '[]', 0, created_at, created_at FROM artifacts;
+    `);
+    const goals = db.prepare('SELECT id, title, steps_json, created_at FROM goals').all() as Array<{
+      id: string;
+      title: string;
+      steps_json: string;
+      created_at: number;
+    }>;
+    const add = db.prepare(
+      "INSERT OR IGNORE INTO notes (id, kind, title, body, tags_json, pinned, created_at, updated_at) VALUES (?, 'note', ?, ?, '[\"goal\"]', 0, ?, ?)",
+    );
+    for (const g of goals) {
+      const steps = JSON.parse(g.steps_json) as Array<{ text: string; done: boolean }>;
+      add.run(g.id, g.title, steps.map((s) => `${s.done ? '[x]' : '[ ]'} ${s.text}`).join('\n'), g.created_at, g.created_at);
+    }
+    db.exec('PRAGMA user_version = 1; COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    console.error('Could not bring older tasks and notes over:', (e as Error).message);
+  }
 }
 
 export interface StoredMessage {
@@ -90,6 +131,7 @@ export interface StoredMessage {
   tool_calls?: ToolCall[];
   tool_name?: string;
   images?: string[];
+  created_at?: number;
 }
 
 export interface ToolCall {
@@ -114,11 +156,12 @@ export function addMessage(db: Db, threadId: string, m: StoredMessage): void {
 
 export function getMessages(db: Db, threadId: string): StoredMessage[] {
   const rows = db
-    .prepare('SELECT role, content, tool_calls, tool_name, images FROM messages WHERE thread_id = ? ORDER BY id')
-    .all(threadId) as Array<Record<string, string | null>>;
+    .prepare('SELECT role, content, tool_calls, tool_name, images, created_at FROM messages WHERE thread_id = ? ORDER BY id')
+    .all(threadId) as Array<Record<string, string | null> & { created_at: number }>;
   return rows.map((r) => ({
     role: r.role as StoredMessage['role'],
     content: r.content ?? '',
+    created_at: r.created_at,
     ...(r.tool_calls ? { tool_calls: JSON.parse(r.tool_calls) } : {}),
     ...(r.tool_name ? { tool_name: r.tool_name } : {}),
     ...(r.images ? { images: JSON.parse(r.images) } : {}),

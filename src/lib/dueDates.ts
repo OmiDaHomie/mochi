@@ -1,4 +1,4 @@
-import type { WorkspaceTaskItem } from './workspaceClient';
+import type { Reminder, WorkspaceTaskItem } from './workspaceClient';
 
 export interface TaskGroup {
   key: string;
@@ -75,4 +75,17 @@ export function groupTasksByDay(tasks: WorkspaceTaskItem[], now = new Date(), lo
 export function dueNow(tasks: WorkspaceTaskItem[], now = new Date()): WorkspaceTaskItem[] {
   const today = dayKey(now);
   return tasks.filter((t) => !t.done && t.dueDate && parseDay(t.dueDate) && t.dueDate.slice(0, 10) <= today);
+}
+
+/** "Today 18:00", "Every day 08:00", "Every Monday 09:30", or "Rang 14:05" once it has. */
+export function reminderTime(r: Reminder, now = new Date(), locale?: string): string {
+  const at = new Date(r.trigger_at);
+  const time = at.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
+  if (r.status === 'done') return `Rang ${time}`;
+  if (r.repeat === 'daily') return `Every day ${time}`;
+  if (r.repeat === 'weekly') return `Every ${at.toLocaleDateString(locale, { weekday: 'long' })} ${time}`;
+  const day = dayKey(at);
+  if (day === dayKey(now)) return `Today ${time}`;
+  if (day === dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1))) return `Tomorrow ${time}`;
+  return `${at.toLocaleDateString(locale, { day: 'numeric', month: 'short' })} ${time}`;
 }

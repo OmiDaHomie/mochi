@@ -66,7 +66,7 @@ export async function handleTelegramUpdate(
       deps,
       { threadId: `telegram-${msg.chat.id}`, text, source: 'text' },
       (e) => {
-        if (e.event === 'say') sayText = e.data.text;
+        if (e.event === 'say') sayText += e.data.text;
         else if (e.event === 'card' && e.data.type === 'approval') {
           pausedDetail = `Approval required (${e.data.action}): ${e.data.detail}`;
         }
@@ -75,7 +75,7 @@ export async function handleTelegramUpdate(
     const reply =
       result.status === 'paused'
         ? pausedDetail || sayText || 'Approval required in Mochi.'
-        : sayText || (result.status === 'complete' ? result.reply.say : 'Done.');
+        : (result.status === 'complete' && result.reply.say) || sayText || 'Done.';
     if (token && reply) {
       await sendTelegramMessage(token, msg.chat.id, reply, fetchFn);
     }

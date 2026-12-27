@@ -187,24 +187,18 @@ const ApprovalCardRenderer: React.FC<{
   card: Extract<Card, { type: 'approval' }>;
   onApprovalDecision?: (id: string, approved: boolean, action: string) => void;
 }> = ({ card, onApprovalDecision }) => {
-  const [decision, setDecision] = useState<'approved' | 'declined' | null>(null);
+  const handleDecision = (approved: boolean) => onApprovalDecision?.(card.id, approved, card.action);
 
-  const handleDecision = (approved: boolean) => {
-    if (decision) return;
-    setDecision(approved ? 'approved' : 'declined');
-    onApprovalDecision?.(card.id, approved, card.action);
-  };
-
-  if (decision) {
+  if (card.decided) {
     return (
       <p className="flex items-center gap-2 text-[15px] text-[var(--ink-muted)]">
-        {decision === 'approved' ? (
+        {card.decided === 'approved' ? (
           <Check className="h-[18px] w-[18px] shrink-0 text-[var(--ok)]" strokeWidth={2} />
         ) : (
           <X className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
         )}
         <span className="min-w-0 break-words">
-          {decision === 'approved' ? 'You said yes: ' : 'Not now: '}
+          {card.decided === 'approved' ? 'You said yes: ' : 'Not now: '}
           {card.action}
         </span>
       </p>
@@ -218,7 +212,9 @@ const ApprovalCardRenderer: React.FC<{
       className="w-full rounded-2xl bg-[var(--mochi-paper)] p-5 text-[var(--mochi-ink)] shadow-[var(--shadow-pop)]"
     >
       <h3 className="break-words font-display text-[22px] font-medium leading-7">{card.action}</h3>
-      <p className="mt-2 whitespace-pre-wrap break-words text-[16px] leading-6">{card.detail}</p>
+      <p tabIndex={0} className="mt-2 max-h-[40vh] overflow-y-auto whitespace-pre-wrap break-words text-[16px] leading-6">
+        {card.detail}
+      </p>
       <div className="mt-5 flex gap-2">
         <button
           type="button"

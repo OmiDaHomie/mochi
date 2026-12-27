@@ -16,13 +16,6 @@ interface DesktopSettingsSectionProps {
 
 const MODES = ['observe', 'guide', 'assist', 'act'] as const;
 const MODE_LABEL: Record<string, string> = { observe: 'Observe', guide: 'Guide', assist: 'Assist', act: 'Act' };
-const PROACTIVITY = [
-  { id: 'off', label: 'Off' },
-  { id: 'on_ask', label: 'On ask' },
-  { id: 'suggestions', label: 'Suggest' },
-  { id: 'active', label: 'Active' },
-] as const;
-
 export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
   agentServerUrl,
   deviceToken,
@@ -36,7 +29,6 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
     rememberBounds: true,
   });
   const [controlMode, setControlMode] = useState<string>('assist');
-  const [proactivity, setProactivity] = useState<string>('on_ask');
   const [routines, setRoutines] = useState<SavedRoutineItem[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -59,7 +51,6 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data?.config?.controlMode) setControlMode(data.config.controlMode);
-        if (data?.proactivityLevel) setProactivity(data.proactivityLevel);
       })
       .catch(() => {});
     void apiListRoutines(base, deviceToken).then(setRoutines).catch(() => {});
@@ -79,15 +70,6 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
       method: 'POST',
       headers,
       body: JSON.stringify({ controlMode: mode }),
-    }).catch(() => {});
-  };
-
-  const setProactivityLevel = async (level: string) => {
-    setProactivity(level);
-    await fetch(`${base}/pc/live/proactivity`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ level }),
     }).catch(() => {});
   };
 
@@ -181,25 +163,6 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
             ))}
           </div>
         </div>
-        <div className="space-y-1.5">
-          <p className="text-[13px] text-[var(--ink-muted)]">When Mochi speaks up</p>
-          <div className="grid grid-cols-4 gap-1.5">
-            {PROACTIVITY.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => void setProactivityLevel(p.id)}
-                className={`rounded-xl py-1.5 text-[13px] font-medium transition-colors ${
-                  proactivity === p.id
-                    ? 'bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] text-[var(--accent)] border border-[color-mix(in_srgb,var(--accent)_40%,transparent)]'
-                    : 'bg-[var(--bg-surface-soft)] text-[var(--ink-muted)] border border-transparent'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </div>
         <div className="rounded-xl bg-[var(--bg-surface-soft)] px-3 py-2 text-[13px] text-[var(--ink-muted)] space-y-0.5">
           <p><b>Alt+Space</b> toggle Live Bar · <b>Alt+Shift+M</b> switch monitor</p>
           <p><b>PageDown</b> voice on/off · <b>Ctrl+Shift+K</b> emergency stop · <b>Ctrl+K</b> search everything</p>
@@ -214,7 +177,8 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
         )}
         {routines.length === 0 ? (
           <p className="text-[13px] text-[var(--ink-muted)]">
-            No saved routines yet. Record one with Teach-by-Demonstration.
+            No routines yet. Tell Mochi what to do and what to call it, like “Save a routine called morning setup that opens
+            Firefox and Spotify”.
           </p>
         ) : (
           <div className="space-y-1.5">

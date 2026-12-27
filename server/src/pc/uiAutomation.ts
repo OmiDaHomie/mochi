@@ -164,8 +164,8 @@ async function runUiaCommandExclusive(command: string): Promise<Record<string, u
   });
 }
 
-async function runUiaInspect(): Promise<InspectWindowResult> {
-  const raw = await runUiaCommand('inspect');
+async function runUiaInspect(handle?: string): Promise<InspectWindowResult> {
+  const raw = await runUiaCommand(handle && /^\d+$/.test(handle) ? `inspect ${handle}` : 'inspect');
   return {
     ok: Boolean(raw.ok),
     hwnd: typeof raw.hwnd === 'string' ? raw.hwnd : undefined,
@@ -216,11 +216,12 @@ export async function inspectUnderCursor(): Promise<CursorContextResult> {
   };
 }
 
-export async function inspectActiveWindow(): Promise<InspectWindowResult> {
+/** Reads the window with this handle, or the one in front. */
+export async function inspectActiveWindow(handle?: string): Promise<InspectWindowResult> {
   if (process.platform !== 'win32') {
     return { ok: false, elements: [], error: 'UI inspection is only supported on Windows.' };
   }
-  const res = await runUiaInspect();
+  const res = await runUiaInspect(handle);
   const app = res.app ?? '';
   const title = res.title ?? '';
   if ((app && isBlockedTarget(app)) || (title && isBlockedTarget(title))) {
@@ -271,7 +272,7 @@ export async function clickUiElement(
   message?: string;
   error?: string;
 }> {
-  const inspect = deps?.inspectFn ?? inspectActiveWindow;
+  const inspect = deps?.inspectFn ?? (() => inspectActiveWindow());
   const prev = deps?.snapshot !== undefined ? deps.snapshot : lastSnapshot;
   const isNumericTarget = typeof target === 'number' || /^\d+$/.test(String(target).trim());
   if (isNumericTarget && !prev) {

@@ -2,11 +2,14 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { loadConfig } from './config.ts';
 import { openDb } from './db.ts';
-import { ollamaChat } from './ollama.ts';
+import { ollamaChat, unloadModel } from './ollama.ts';
+import { updateLiveConfig } from './pc/overlayBus.ts';
+import { defaultSafetyConfig } from './pc/safety.ts';
 import { createLoyal, LOYAL_MODEL } from './loyal.ts';
 import { createPhoneAccess } from './phoneAccess.ts';
 import { startProactiveScheduler } from './proactive.ts';
 import { createApp } from './server.ts';
+import { createSettings } from './settings.ts';
 import { isTelegramConfigured, startTelegramPolling } from './telegram.ts';
 import { warmVoiceWorker } from './voiceWorker.ts';
 
@@ -25,17 +28,45 @@ try {
 const db = openDb(config.dbPath);
 // Ollama can't load Loyal 6GB yet, so Mochi runs its engine itself.
 const loyal = config.model === LOYAL_MODEL ? createLoyal() : undefined;
-const deps = { db, chat: loyal?.chat ?? ollamaChat(config.ollamaUrl, config.model) };
+const { ollamaUrl, model: envModel } = config;
+const settings = createSettings(process.env.SETTINGS_PATH || resolve(import.meta.dirname, '..', 'settings.json'));
+const saved = settings.get();
+// The model picked in Settings, unless MODEL in server/.env has changed since.
+let model = (!loyal && saved.modelInsteadOf === envModel && saved.model) || envModel;
+const setModel = (next: string) => {
+  if (next === model) return;
+  void unloadModel(ollamaUrl, model);
+  model = next;
+  settings.set({ model: next, modelInsteadOf: envModel });
+};
+const safetyConfig = {
+  ...defaultSafetyConfig(),
+  ...(saved.allowlist ? { allowlist: saved.allowlist } : {}),
+  ...(saved.trustedTools ? { trustedTools: saved.trustedTools } : {}),
+  ...(saved.turboMode ? { turboMode: true } : {}),
+  ...(saved.appPermissions ? { appPermissions: saved.appPermissions } : {}),
+};
+if (saved.controlMode) updateLiveConfig({ controlMode: saved.controlMode });
+const deps = { db, chat: loyal?.chat ?? ollamaChat(ollamaUrl, () => model), safetyConfig };
 const phoneAccess = createPhoneAccess({ port: config.port + 1, publicHost: config.publicHost });
-const app = createApp(deps, { ...config, phoneAccess, modelStatus: loyal?.status });
+const app = createApp(deps, {
+  ...config,
+  get model() {
+    return model;
+  },
+  phoneAccess,
+  modelStatus: loyal?.status,
+  settings,
+  setModel,
+});
 const scheme = config.tlsCert && config.tlsKey ? 'https' : 'http';
 app.listen(config.port, config.bind, () => {
-  console.log(`Mochi server on ${scheme}://${config.bind}:${config.port} (model ${config.model}${loyal ? '' : `, ollama ${config.ollamaUrl}`})`);
+  console.log(`Mochi server on ${scheme}://${config.bind}:${config.port} (model ${model}${loyal ? '' : `, ollama ${config.ollamaUrl}`})`);
   if (!config.deviceToken) console.log('No DEVICE_TOKEN set: auth disabled (localhost only).');
   void phoneAccess.resume();
   if (process.env.PROACTIVE_ENABLED !== '0') {
     startProactiveScheduler(deps);
-    console.log('Proactive scheduler active (08:00 briefing + 15m conflict watcher).');
+    console.log(`Reminders and calendar notices are on${process.env.MORNING_BRIEFING === '1' ? ', with a morning briefing at 08:00' : ''}.`);
   }
   if (isTelegramConfigured()) {
     startTelegramPolling(deps);

@@ -14,20 +14,21 @@
 
 ### Frontend PWA (`src/`)
 - `src/brand.ts` — Single-source brand config (`BRAND = { name: 'Mochi', tagline, modelBadge }`).
-- `src/types.ts` — Shared types (`AppSettings`, `HardwareStats`, `OllamaModel`, `ChatMessage`, `ChatThread`, `GeneratedImage`, `DockTab`).
-- `src/hooks/useWorkspace.ts`, `src/lib/localData.ts`, `src/components/SecondaryTab.tsx` — Split out of `App.tsx`: server-backed notes/tasks, browser-stored lists and demo data, Insights/Widgets.
+- `src/types.ts` — Shared types (`AppSettings`, `ConnectionStatus`, `OllamaModel`, `ChatMessage`, `ChatThread`, `GeneratedImage`, `DockTab`).
+- `src/hooks/useWorkspace.ts` — Notes, tasks, reminders and routines on the PC. Anything made while the PC is out of reach stays on the device and is sent later. `src/hooks/useLiveEvents.ts` follows the server's event stream: Live mode, emergency stop, notifications.
+- `src/lib/threadSync.ts` — Merges the chats on this device with the server's.
 - `src/components/UpdateSection.tsx`, `src/lib/updateClient.ts` — The Updates panel in Settings.
-- `src/App.tsx` — Main shell: IndexedDB hydration/persistence, startup health check + auto-sync server model, SSE Agent Server routing, approval resume, 5-tab dock (`Chat`, `Notebook`, `Insights`/Proactive Feed, `Tasks`, `Widgets`).
+- `src/App.tsx` — Main shell: saved settings and chats, chat sync, sending and stopping replies, answering questions, four screens (`Chat`, `Notes`, `Tasks`, `Settings`).
 - `src/components/ChatView.tsx` — Claymorphic chat stream, thinking indicator, live `tok/s`, quick action chips, floating capsule composer (`+` attach image, Sparkles Imagine mode, Web Speech API mic).
 - `src/components/LiveCards.tsx` — Claymorphic renderers for all 8 card types (`timeline`, `places`, `checklist`, `summary`, `comparison`, `image`, `approval`, `task-progress`) with Save to Tasks & Save to Notebook.
 - `src/components/RichCards.tsx` — Seeded `JapanAlbumCard`, expandable `KyotoMapCard` modal, `GeneratedImageCard` (download + lightbox).
-- `src/components/SettingsView.tsx` — Ollama Connection, Home-PC Agent Server (URL, token, health), Google Calendar OAuth connect card, Model Picker, Hardware Status, Local Mobile toggles, PWA Install guide.
+- `src/components/SettingsView.tsx` — Ollama Connection, Home-PC Agent Server (URL, token, health), Google Calendar OAuth connect card, Model Picker, Local Mobile toggles, PWA Install guide.
 - `src/components/Sidebar.tsx`, `TodayPanel.tsx` — navigation, chats and today's tasks in PC-sized windows. `BottomDock.tsx` and `SidebarDrawer.tsx` do the same job on phones.
 - `src/components/MuseAvatar.tsx` — plays the pixel mascot. `scripts/mascot.py` draws its sheets and the app icons.
 - `src/lib/cardProtocol.ts` — `MuseReply` (`{ say, cards, chips }`), 8-type `Card` union, hand-written `parseMuseReply()` validator.
 - `src/lib/persona.ts` — `buildSystemPrompt(brandName, memory?)` enforcing 1–3 sentence warm assistant persona & card-first JSON.
-- `src/lib/agentClient.ts` — SSE client for Home-PC Agent Server (`streamAgentChat`, `respondToApproval`, `checkServerHealth`, tasks, artifacts, proactive feed).
-- `src/lib/ollama.ts` — Direct Ollama client (`think: false`, `keep_alive: '30m'`, `num_predict: 512`), offline demo fallback.
+- `src/lib/agentClient.ts` — SSE client for Home-PC Agent Server (`streamAgentChat`, `respondToApproval`, `checkServerHealth`, `stopAgentRun`, models, threads).
+- `src/lib/ollama.ts` — Direct Ollama client (`think: false`, `keep_alive: '30m'`, `num_predict: 512`).
 - `src/lib/imageGen.ts` — `/imagine` & `/img` parser + local A1111/Forge/OpenAI-compatible image gen with pastel claymorphic SVG fallback.
 - `src/lib/storage.ts` — IndexedDB (`idb-keyval`) + `localStorage` fallback + legacy `100.82.44.12` migration.
 
@@ -36,11 +37,12 @@
 - `server/src/loyal.ts`, `scripts/loyal.mjs` — Optional Loyal 6GB model: starts and stops its llama.cpp engine, and the installer. Used when `MODEL=loyal-6gb`.
 - `server/src/phoneAccess.ts` — Optional second listener (port + 1) for phones on the home network, with its own revocable token. UI: `src/components/PhoneSection.tsx`.
 - `server/src/updater.ts`, `scripts/update.mjs` — `/update/*` routes, and the script that updates a closed Mochi and starts it again.
+- `server/src/runs.ts` — Replies in progress, so Stop ends them. `settings.ts` — Choices made in the app (safety, mode, model), kept in `server/settings.json`.
 - `server/src/voiceWorker.ts` — Whisper worker process, split out of `server.ts`.
-- `server/src/main.ts`, `config.ts`, `db.ts`, `server.ts` — Node 26 built-in `node:http`/`https` + `node:sqlite` (`threads`, `messages`, `artifacts`, `tasks`, `approvals`, `memory`, `proactive_feed`, `reminders`, `goals`), Bearer auth, CORS, single-port PWA static serving, `GET /activity` audit log.
-- `server/src/agent.ts`, `ollama.ts`, `tools.ts`, `tasks.ts`, `memoryFiles.ts` — Fast command router hook → bounded 6-step Ollama tool loop (flattened `emit_card`, calendar, Gmail, web search, reminders, goals, PC tools) → approval pause/resume → `parseMuseReply` + 1 repair retry. Auto-extracts concise user preferences into SQLite `memory` and loads optional Markdown memory files (`server/memory/IDENTITY.md`, `USER.md`, `MEMORY.md`).
-- `server/src/reminders.ts`, `goals.ts`, `documents.ts` — Recurring reminders (`none`/`daily`/`weekly`) checked on proactive tick, multi-step goals tracker, and `.txt`/`.md`/`.csv`/`.json` document upload (up to 16 KB) into `artifacts`.
-- `server/src/calendar.ts`, `gmail.ts`, `telegram.ts`, `proactive.ts`, `notifier.ts` — Google Calendar v3 & Gmail v1 REST + OAuth2 clients, optional `TELEGRAM_BOT_TOKEN` long-polling bot (strict `TELEGRAM_ALLOWED_CHAT_ID` + `/kill`), 08:00 Open-Meteo Morning Briefing, 15m Conflict Watcher, optional `ntfy` Android push.
+- `server/src/main.ts`, `config.ts`, `db.ts`, `server.ts` — Node 26 built-in `node:http`/`https` + `node:sqlite` (`threads`, `messages`, `approvals`, `memory`, `proactive_feed`, `reminders`, `notes`, `workspace_tasks`, `routines`), Bearer auth, CORS, single-port PWA static serving. The older `tasks`, `artifacts` and `goals` tables are only read once, to move what was in them to Tasks and Notes.
+- `server/src/agent.ts`, `ollama.ts`, `tools.ts`, `memoryFiles.ts` — Fast command router hook → bounded 6-step Ollama tool loop (flattened `emit_card`, calendar, Gmail, web search, reminders, PC tools) → approval pause/resume → `parseMuseReply` + 1 repair retry. Auto-extracts concise user preferences into SQLite `memory` and loads optional Markdown memory files (`server/memory/IDENTITY.md`, `USER.md`, `MEMORY.md`).
+- `server/src/reminders.ts` — Recurring reminders (`none`/`daily`/`weekly`), checked every minute.
+- `server/src/calendar.ts`, `gmail.ts`, `telegram.ts`, `proactive.ts`, `notifier.ts` — Google Calendar v3 & Gmail v1 REST + OAuth2 clients, optional `TELEGRAM_BOT_TOKEN` long-polling bot (strict `TELEGRAM_ALLOWED_CHAT_ID` + `/kill`), optional 08:00 briefing (`MORNING_BRIEFING=1`), calendar notices every 15 minutes at most once each, optional `ntfy` push.
 - `server/src/pc/platform.ts`, `windows.ts`, `safety.ts`, `router.ts`, `browser.ts` — `PlatformAdapter` + Windows native adapter (Win32 APIs, zero shell injection), DuckDuckGo `searchWeb` + SSRF-guarded `fetchWebpage`, hard blocklist (password managers & banking), allowlist, approval-required tools, `trustedTools`, global kill switch (`/pc/kill`), JSONL audit log (`logs/actions.log`), `<1ms` fast deterministic router.
 
 ### Local Voice Layer (`voice/`)
@@ -58,11 +60,10 @@
 
 ## 5. Checks
 - `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run test:all`, `python -m unittest voice/test_voice.py`.
+- `npm.cmd run e2e` clicks through the built app in Chrome (`server/e2e/run.ts`).
 - `server/test/safety-gate.test.ts` runs every `pc_*` and `browser_*` tool in each refused state. A new tool is covered automatically.
 - `server/test/updater.test.ts` runs `scripts/update.mjs` against scratch git repositories, including the roll-back.
 
 ## 6. Known Gaps
-1. **Goals, reminders and document upload have no screen.** Their UI is in `src/components/SecondaryTab.tsx`, but the `tasks` and `notebook` tabs now open `TasksView` and `NotesView` instead, so it is never shown. The server routes work.
-2. **Insights and Widgets can't be opened.** The dock lists only Chat, Notes, Tasks and Settings, so the proactive feed and the activity log have no way in.
-3. **DNS rebinding:** `fetchWebpage` checks the resolved address, then `fetch` resolves the name again. Pinning the checked address would close the gap.
-4. **Kill switch:** it ends model generation, PowerShell actions and the agent loop. A browser click already waiting inside Playwright can still finish (8s limit).
+1. **DNS rebinding:** `fetchWebpage` checks the resolved address, then `fetch` resolves the name again. Pinning the checked address would close the gap.
+2. **Kill switch:** it ends model generation, PowerShell actions and the agent loop. A browser click already waiting inside Playwright can still finish (8s limit).

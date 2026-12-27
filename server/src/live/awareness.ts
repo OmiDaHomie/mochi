@@ -138,7 +138,7 @@ export class ScreenAwarenessService {
     }
 
     const blockedCheck = this.deps.isBlocked ?? ((v: string) => isBlockedTarget(v));
-    const inspectWin = this.deps.inspectWindow ?? inspectActiveWindow;
+    const inspectWin = this.deps.inspectWindow ?? (() => inspectActiveWindow());
     const inspectCur = this.deps.inspectCursor ?? inspectUnderCursor;
 
     const win = await inspectWin();

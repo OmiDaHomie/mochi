@@ -43,6 +43,23 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test
 
+  browser:
+    name: Click through the app (Chrome)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+      - run: npm ci
+      - run: npm --prefix server ci
+      - run: npm run build
+      - run: npm run e2e
+
   voice:
     name: Voice Daemon (Python unittest)
     runs-on: ubuntu-latest

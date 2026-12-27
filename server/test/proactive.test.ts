@@ -1,14 +1,10 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { AddressInfo } from 'node:net';
+import { describe, expect, it } from 'vitest';
+import { threadView } from '../src/agent.ts';
 import { isCalendarConfigured, listUpcomingEvents } from '../src/calendar.ts';
 import { openDb } from '../src/db.ts';
-import { buildProactiveActions, sendNtfyNotification } from '../src/notifier.ts';
+import { sendNtfyNotification } from '../src/notifier.ts';
 import type { ChatFn } from '../src/ollama.ts';
 import { runConflictWatcher, runMorningBriefing } from '../src/proactive.ts';
-import { createApp } from '../src/server.ts';
-
-const TOKEN = 'proactive-test-token';
-const auth = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
 
 describe('calendar graceful degradation', () => {
   it('returns { configured: false, events: [] } when credentials/token are absent', async () => {
@@ -23,7 +19,7 @@ describe('calendar graceful degradation', () => {
 });
 
 describe('ntfy notifier', () => {
-  it('posts ntfy JSON payload with topic, title, message, and proactive actions', async () => {
+  it('posts ntfy JSON payload with topic, title and message', async () => {
     let capturedUrl = '';
     let capturedBody: Record<string, unknown> = {};
     const mockFetch: typeof fetch = async (input, init) => {
@@ -32,13 +28,11 @@ describe('ntfy notifier', () => {
       return new Response(JSON.stringify({ id: 'msg1' }), { status: 200 });
     };
 
-    const actions = buildProactiveActions('https://mochi.tailnet.ts.net', 'act-1', 'thr-9');
     const result = await sendNtfyNotification({
       serverUrl: 'https://ntfy.example.com',
       topic: 'mochi-alerts',
       title: 'Schedule Conflict',
       message: 'Standup overlaps with Design Sync',
-      actions,
       fetchFn: mockFetch,
     });
 
@@ -47,24 +41,10 @@ describe('ntfy notifier', () => {
     expect(capturedBody.topic).toBe('mochi-alerts');
     expect(capturedBody.title).toBe('Schedule Conflict');
     expect(capturedBody.message).toBe('Standup overlaps with Design Sync');
-    expect(capturedBody.actions).toEqual([
-      {
-        action: 'http',
-        label: 'Approve Reschedule',
-        url: 'https://mochi.tailnet.ts.net/api/actions/act-1/execute',
-        method: 'POST',
-        clear: true,
-      },
-      {
-        action: 'view',
-        label: 'Open in Mochi',
-        url: 'https://mochi.tailnet.ts.net/?thread=thr-9',
-      },
-    ]);
   });
 });
 
-describe('proactive briefing & conflict watcher', () => {
+describe('briefing and calendar notices', () => {
   it('generates morning briefing with mocked Open-Meteo weather and Ollama', async () => {
     const db = openDb(':memory:');
     const briefingReply = JSON.stringify({
@@ -90,42 +70,49 @@ describe('proactive briefing & conflict watcher', () => {
       return new Response('{}', { status: 200 });
     };
 
-    const item = await runMorningBriefing({
+    const briefing = await runMorningBriefing({
       db,
       chat,
       fetchFn: mockFetch,
       now: () => new Date('2026-12-16T08:00:00Z'),
       ntfyUrl: 'https://ntfy.example.com',
       ntfyTopic: 'mochi-test',
+      weatherLat: '45.75',
+      weatherLon: '21.23',
       listEvents: async () => ({
         configured: true,
         events: [{ id: 'e1', summary: 'Standup', start: '2026-12-16T09:00:00Z', end: '2026-12-16T09:30:00Z' }],
       }),
     });
 
-    expect(item.kind).toBe('briefing');
-    expect(item.say).toContain('Good morning!');
-    expect(item.cards).toHaveLength(1);
+    // It is a chat of its own, so it can be opened and answered.
+    const [saved] = threadView(db, briefing.threadId);
+    expect(JSON.parse(saved.content)).toMatchObject({ say: expect.stringContaining('Good morning!'), cards: [{ type: 'summary' }] });
     expect(ntfyCalls).toHaveLength(1);
-    expect(ntfyCalls[0].title).toBe('Morning Briefing');
+    expect(ntfyCalls[0].title).toBe('Morning briefing');
   });
 
-  it('detects overlapping meetings and events starting within 60m', async () => {
-    const db = openDb(':memory:');
-    const chat: ChatFn = async () => ({ role: 'assistant', content: '{}' });
-    const ntfyCalls: Array<Record<string, unknown>> = [];
-    const mockFetch: typeof fetch = async (_input, init) => {
-      ntfyCalls.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
-      return new Response('{}', { status: 200 });
-    };
+  it('asks for no weather when no place is set', async () => {
+    const urls: string[] = [];
+    let prompt = '';
+    await runMorningBriefing({
+      db: openDb(':memory:'),
+      chat: async ({ messages }) => ((prompt = messages.at(-1)!.content), { role: 'assistant', content: '{"say":"Hi","cards":[],"chips":[]}' }),
+      fetchFn: async (url) => (urls.push(String(url)), new Response('{}')),
+      listEvents: async () => ({ configured: false, events: [] }),
+    });
+    expect(urls).toEqual([]);
+    expect(prompt).toContain('Do not mention the weather');
+  });
 
-    const now = new Date('2026-12-16T09:00:00Z');
-    const scan = await runConflictWatcher({
+  it('tells about a clash and an upcoming meeting once, however often it looks', async () => {
+    const db = openDb(':memory:');
+    const sent: Array<Record<string, unknown>> = [];
+    const at = (t: string) => ({
       db,
-      chat,
-      fetchFn: mockFetch,
-      now: () => now,
-      publicBaseUrl: 'https://mochi.local',
+      chat: (async () => ({ role: 'assistant', content: '{}' })) as ChatFn,
+      fetchFn: (async (_u, init) => (sent.push(JSON.parse(String(init?.body))), new Response('{}'))) as typeof fetch,
+      now: () => new Date(t),
       ntfyUrl: 'https://ntfy.example.com',
       ntfyTopic: 'mochi-test',
       listEvents: async () => ({
@@ -138,87 +125,15 @@ describe('proactive briefing & conflict watcher', () => {
       }),
     });
 
-    expect(scan.configured).toBe(true);
-    expect(scan.detected).toBe(2);
-    expect(scan.items.map((i) => i.title)).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining('Overlap: Design Review & 1:1 Sync'),
-        expect.stringContaining('Starting in 20m: Quick Standup'),
-      ]),
-    );
-    const approvals = db.prepare("SELECT * FROM approvals WHERE status = 'pending'").all();
-    expect(approvals).toHaveLength(2);
-    expect(ntfyCalls).toHaveLength(2);
-    expect(Array.isArray(ntfyCalls[0].actions)).toBe(true);
-  });
-});
+    const first = await runConflictWatcher(at('2026-12-16T09:00:00Z'));
+    expect(first.told.map((t) => t.kind).sort()).toEqual(['overlap', 'starting-soon']);
+    expect((await runConflictWatcher(at('2026-12-16T09:15:00Z'))).told).toEqual([]);
+    expect(sent).toHaveLength(2);
 
-describe('proactive HTTP routes', () => {
-  const db = openDb(':memory:');
-  const chat: ChatFn = async () => ({
-    role: 'assistant',
-    content: JSON.stringify({ say: 'Briefing ready.', cards: [], chips: [] }),
-  });
-  const app = createApp(
-    {
-      db,
-      chat,
-      fetchFn: async () =>
-        new Response(JSON.stringify({ current_weather: { temperature: 20 } }), { status: 200 }),
-      listEvents: async () => ({
-        configured: true,
-        events: [
-          { id: 'a1', summary: 'Morning Sync', start: '2026-12-16T09:00:00Z', end: '2026-12-16T10:00:00Z' },
-          { id: 'a2', summary: 'Lunch Prep', start: '2026-12-16T09:45:00Z', end: '2026-12-16T10:15:00Z' },
-        ],
-      }),
-    },
-    { deviceToken: TOKEN, corsOrigin: '*', ollamaUrl: 'http://127.0.0.1:9', model: 'm' },
-  );
-  let base = '';
-
-  beforeAll(async () => {
-    await new Promise<void>((r) => app.listen(0, '127.0.0.1', r));
-    base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
-  });
-  afterAll(() => void app.close());
-
-  it('exposes /health flags, /proactive/feed, /proactive/briefing, /proactive/scan, execute, and dismiss', async () => {
-    const health = await (await fetch(`${base}/health`, { headers: auth })).json();
-    expect(typeof health.calendarConfigured).toBe('boolean');
-    expect(typeof health.ntfyConfigured).toBe('boolean');
-
-    const briefingRes = await fetch(`${base}/proactive/briefing`, { method: 'POST', headers: auth });
-    expect(briefingRes.status).toBe(200);
-    const briefing = await briefingRes.json();
-    expect(briefing.kind).toBe('briefing');
-
-    const scanRes = await fetch(`${base}/proactive/scan`, { method: 'POST', headers: auth });
-    expect(scanRes.status).toBe(200);
-    const scan = await scanRes.json();
-    expect(scan.detected).toBe(1);
-    const actionId = scan.items[0].action_id as string;
-    expect(actionId).toBeTruthy();
-
-    const feedBefore = (await (await fetch(`${base}/proactive/feed`, { headers: auth })).json()) as Array<{
-      id: string;
-      status: string;
-    }>;
-    expect(feedBefore).toHaveLength(2);
-
-    const execRes = await fetch(`${base}/api/actions/${actionId}/execute`, { method: 'POST', headers: auth });
-    expect(execRes.status).toBe(200);
-    const execBody = await execRes.json();
-    expect(execBody.status).toBe('executed');
-
-    const feedAfter = (await (await fetch(`${base}/proactive/feed`, { headers: auth })).json()) as Array<{
-      action_id: string | null;
-      status: string;
-    }>;
-    expect(feedAfter.find((f) => f.action_id === actionId)?.status).toBe('executed');
-
-    const dismissRes = await fetch(`${base}/api/actions/${briefing.id}/dismiss`, { method: 'POST', headers: auth });
-    expect(dismissRes.status).toBe(200);
-    expect((await dismissRes.json()).status).toBe('dismissed');
+    // Only the clash needs an answer, and it is a chat that shows what will move and to when.
+    const threads = db.prepare('SELECT id, title FROM threads').all() as Array<{ id: string; title: string }>;
+    expect(threads.map((t) => t.title)).toEqual(['Overlap: Design Review & 1:1 Sync']);
+    const question = JSON.parse(threadView(db, threads[0].id).at(-1)!.content);
+    expect(question.cards[0]).toMatchObject({ type: 'approval', action: expect.stringContaining('Move "1:1 Sync" to') });
   });
 });

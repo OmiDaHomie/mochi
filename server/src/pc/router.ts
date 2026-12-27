@@ -1,11 +1,12 @@
 import { join } from 'node:path';
-import type { MediaAction, PlatformAdapter } from './platform.ts';
+import type { MediaAction, PlatformAdapter, WindowTarget } from './platform.ts';
 import { APP_CATALOG, normalizeAppKey } from './platform.ts';
 import { emitOverlay } from './overlayBus.ts';
 import {
   appendAuditLog,
   defaultSafetyConfig,
   evaluateSafety,
+  isBlockedTarget,
   isKillSwitchActive,
   type ActionSource,
   type PcToolName,
@@ -138,11 +139,37 @@ function looksLikeAppTarget(raw: string): boolean {
   return null;
 }
 
+export const windowGone = (w: WindowTarget): string =>
+  `Could not get back to ${w.title || w.app}, so nothing was done there.`;
+
+/** Tools that act on whichever window is in front. */
+const NEEDS_WINDOW = new Set<PcToolName>(['type_text', 'press_keys', 'click', 'move_mouse', 'click_element']);
+
+/** The window a tool would act on, or undefined for tools that don't act on one. */
+export async function windowFor(tool: PcToolName, adapter: PlatformAdapter): Promise<WindowTarget | undefined> {
+  return NEEDS_WINDOW.has(tool) ? ((await adapter.typingTarget?.()) ?? undefined) : undefined;
+}
+
+/**
+ * Typing goes to whatever window is in front, and after someone answers or writes to Mochi that is Mochi itself.
+ * Goes back to the window they were working in first.
+ */
+async function goToTarget(tool: PcToolName, adapter: PlatformAdapter, target: WindowTarget | undefined, blocked: string[]): Promise<void> {
+  if (!NEEDS_WINDOW.has(tool) || !adapter.focusWindow) return;
+  if (!target) throw new Error('There is no open window to use.');
+  if (isBlockedTarget(target.app, blocked) || isBlockedTarget(target.title, blocked)) {
+    throw new Error(`Blocked for safety: ${target.app} is protected.`);
+  }
+  if (!(await adapter.focusWindow(target.handle))) throw new Error(windowGone(target));
+}
+
 export interface ExecutePcResult {
   status: 'executed' | 'require_approval' | 'blocked' | 'killed' | 'error';
   message: string;
   durationMs: number;
   data?: unknown;
+  /** For require_approval: the window it would act on. */
+  target?: WindowTarget;
 }
 
 export async function executePcAction(params: {
@@ -153,6 +180,8 @@ export async function executePcAction(params: {
   adapter: PlatformAdapter;
   config?: SafetyConfig;
   approved?: boolean;
+  /** The window named on the approval card. */
+  target?: WindowTarget;
   activeApp?: string;
   logPath?: string;
   screenshotsDir?: string;
@@ -200,12 +229,13 @@ export async function executePcAction(params: {
     return { status: 'killed', message, durationMs };
   }
 
+  const target = params.target ?? (await windowFor(params.tool, params.adapter));
   const safety = evaluateSafety({
     tool: params.tool,
     args: params.args,
     config: params.config ?? defaultSafetyConfig(),
     approved: params.approved,
-    activeApp: params.activeApp,
+    activeApp: target?.app ?? params.activeApp,
   });
 
   if (safety.decision === 'block') {
@@ -241,13 +271,15 @@ export async function executePcAction(params: {
       },
       logPath,
     );
-    return { status: 'require_approval', message: safety.reason, durationMs };
+    return { status: 'require_approval', message: safety.reason, durationMs, target };
   }
 
   try {
     let data: unknown;
     let message = 'Done.';
     const { adapter, tool, args } = params;
+
+    await goToTarget(tool, adapter, target, (params.config ?? defaultSafetyConfig()).blockedApps);
 
     switch (tool) {
       case 'clock': {

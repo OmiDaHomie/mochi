@@ -10,6 +10,7 @@
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
     "test": "vitest run",
+    "e2e": "tsx e2e/run.ts",
     "smoke": "tsx scripts/toolcall-smoke.ts",
     "eval": "tsx scripts/eval-harness.ts",
     "typecheck": "tsc --noEmit"

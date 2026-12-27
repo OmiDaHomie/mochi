@@ -8,16 +8,17 @@ import {
 import type { Db } from './db.ts';
 import { listRecentEmails, readEmail } from './gmail.ts';
 import { addNotebookFact, forgetNotebookFact, loadNotebook, looksLikeCredential } from './notebook.ts';
-import { createGoal, updateGoalStep } from './goals.ts';
 import { fetchWebpage, searchWeb } from './pc/browser.ts';
 import { listOpenWindows, listUserFiles, readClipboard, readUserFile, writeClipboard } from './pc/desktopFiles.ts';
 import type { PlatformAdapter } from './pc/platform.ts';
 import { browserClick, browserClose, browserFill, browserOpen, browserRead } from './pc/playwrightBrowser.ts';
-import { executePcAction } from './pc/router.ts';
+import { executePcAction, windowGone } from './pc/router.ts';
 import { emitOverlay } from './pc/overlayBus.ts';
 import { APPROVAL_REQUIRED_TOOLS, type PcToolName, type SafetyConfig } from './pc/safety.ts';
 import { clickUiElement, getLastUiSnapshot, inspectActiveWindow, inspectUnderCursor } from './pc/uiAutomation.ts';
-import { createPlatformAdapter } from './pc/windows.ts';
+import type { WindowTarget } from './pc/platform.ts';
+import { createPlatformAdapter, currentAdapter } from './pc/windows.ts';
+import { createNote, createWorkspaceTask } from './workspaceItems.ts';
 import { createReminder, deleteReminderByQuery, listReminders } from './reminders.ts';
 import { deleteRoutine, listRoutines, saveRoutine, type RoutineStep } from './routines.ts';
 
@@ -28,6 +29,8 @@ export interface ToolContext {
   safetyConfig?: SafetyConfig;
   auditLogPath?: string;
   approved?: boolean;
+  /** The window that was in front when the person was asked. */
+  target?: WindowTarget;
 }
 
 export interface Tool {
@@ -50,6 +53,17 @@ export const num = (v: unknown, fallback: number): number => {
   }
   return fallback;
 };
+
+/** The Tasks screen groups by day. Models sometimes send a full timestamp, or just "tomorrow". */
+function dueDay(raw: string, now = new Date()): string | null {
+  const text = raw.trim();
+  const day = /^\d{4}-\d{2}-\d{2}/.exec(text)?.[0];
+  if (day) return day;
+  const offset = { today: 0, tonight: 0, tomorrow: 1 }[text.toLowerCase()];
+  if (offset === undefined) return text || null;
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
 export function normalizeEmittedCard(args: Record<string, unknown>): unknown {
   if (args.card && typeof args.card === 'object' && !Array.isArray(args.card)) {
@@ -139,43 +153,36 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'save_artifact',
-    description: 'Save a piece of content (note, draft, plan, list) to the user notebook.',
+    description: 'Save a piece of content (note, draft, plan, list) to the Notes screen.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Short title' },
         content: { type: 'string', description: 'The full content to save' },
-        kind: { type: 'string', description: 'note | draft | plan | list' },
       },
       required: ['title', 'content'],
     },
     requiresApproval: false,
-    run(args, { db, threadId }) {
-      const id = crypto.randomUUID();
-      db.prepare('INSERT INTO artifacts (id, thread_id, title, kind, content, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-        id, threadId, str(args.title, 'Untitled'), str(args.kind, 'note'), str(args.content), Date.now(),
-      );
-      return { saved: true, id };
+    run(args, { db }) {
+      const note = createNote(db, { title: str(args.title) || 'Untitled', body: str(args.content) });
+      return { saved: true, id: note.id };
     },
   },
   {
     name: 'add_task',
-    description: 'Add a to-do item to the user task list.',
+    description: 'Add a to-do item to the Tasks screen.',
     parameters: {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'What needs doing' },
-        due: { type: 'string', description: 'Optional due date, ISO 8601 or natural language' },
+        due: { type: 'string', description: 'Optional due date as YYYY-MM-DD' },
       },
       required: ['title'],
     },
     requiresApproval: false,
-    run(args, { db, threadId }) {
-      const id = crypto.randomUUID();
-      db.prepare('INSERT INTO tasks (id, thread_id, title, due, created_at) VALUES (?, ?, ?, ?, ?)').run(
-        id, threadId, str(args.title, 'Untitled task'), typeof args.due === 'string' ? args.due : null, Date.now(),
-      );
-      return { added: true, id };
+    run(args, { db }) {
+      const task = createWorkspaceTask(db, { title: str(args.title) || 'Untitled task', dueDate: dueDay(str(args.due)) });
+      return { added: true, id: task.id, due: task.dueDate };
     },
   },
   {
@@ -427,40 +434,6 @@ export const TOOLS: Tool[] = [
     },
   },
   {
-    name: 'create_goal',
-    description: 'Create a multi-step goal for the user.',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: 'Goal title' },
-        steps: { type: 'array', description: 'Array of step descriptions' },
-      },
-      required: ['title', 'steps'],
-    },
-    requiresApproval: false,
-    run(args, { db }) {
-      const steps = Array.isArray(args.steps) ? args.steps.map((s) => str(s)) : [];
-      return createGoal(db, str(args.title), steps);
-    },
-  },
-  {
-    name: 'update_goal_step',
-    description: 'Mark a goal step as done or not done.',
-    parameters: {
-      type: 'object',
-      properties: {
-        goal_id: { type: 'string', description: 'Goal ID' },
-        step_index: { type: 'number', description: '0-based step index' },
-        done: { type: 'boolean', description: 'Completion status' },
-      },
-      required: ['goal_id', 'step_index', 'done'],
-    },
-    requiresApproval: false,
-    run(args, { db }) {
-      return updateGoalStep(db, str(args.goal_id), num(args.step_index, -1), Boolean(args.done));
-    },
-  },
-  {
     name: 'list_emails',
     description: 'List recent Gmail messages (requires Google OAuth with Gmail scope).',
     parameters: {
@@ -659,6 +632,7 @@ function pcTool(
         adapter: ctx.pcAdapter ?? createPlatformAdapter(),
         config: ctx.safetyConfig,
         approved: ctx.approved,
+        target: ctx.target,
         logPath: ctx.auditLogPath,
       });
     },
@@ -699,8 +673,10 @@ function pcTools(): Tool[] {
       description: 'Inspect the currently active Windows app to list visible interactive button, tab, menu, and field names with screen coordinates.',
       parameters: { type: 'object', properties: {}, required: [] },
       requiresApproval: false,
-      run() {
-        return inspectActiveWindow();
+      async run(_args, ctx) {
+        // Someone chatting in Mochi means the window behind it, not Mochi itself.
+        const window = await currentAdapter(ctx.pcAdapter)?.typingTarget?.();
+        return inspectActiveWindow(window?.handle);
       },
     },
     {
@@ -764,7 +740,12 @@ function pcTools(): Tool[] {
         required: [],
       },
       requiresApproval: true,
-      run(args, ctx) {
+      async run(args, ctx) {
+        // Saying yes brings Mochi to the front, so go back to the window the person was asked about.
+        const adapter = currentAdapter(ctx.pcAdapter);
+        if (ctx.target && adapter?.focusWindow && !(await adapter.focusWindow(ctx.target.handle))) {
+          return { ok: false, error: windowGone(ctx.target) };
+        }
         const parsedId = num(args.id, NaN);
         const key = Number.isFinite(parsedId) ? parsedId : str(args.target);
         return clickUiElement(key, { adapter: ctx.pcAdapter });

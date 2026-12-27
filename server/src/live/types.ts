@@ -1,6 +1,5 @@
 export type InteractionMode = 'observe' | 'guide' | 'assist' | 'act';
 
-export type ProactivityLevel = 'off' | 'on_ask' | 'suggestions' | 'active';
 
 export type AppPermissionDecision = 'allow' | 'ask' | 'blocked';
 

@@ -1,26 +1,13 @@
-import type { Card } from '../../src/lib/cardProtocol.ts';
 import { parseMuseReply } from '../../src/lib/cardProtocol.ts';
-import type { AgentDeps } from './agent.ts';
+import { askApproval, type AgentDeps } from './agent.ts';
 import { listUpcomingEvents, type CalendarEvent } from './calendar.ts';
-import { ensureThread, type Db } from './db.ts';
-import { buildProactiveActions, sendNtfyNotification } from './notifier.ts';
+import { addMessage, ensureThread, type Db } from './db.ts';
+import { notifyPerson } from './notifier.ts';
 import { processDueReminders } from './reminders.ts';
-
-export interface ProactiveFeedItem {
-  id: string;
-  kind: 'briefing' | 'nudge';
-  title: string;
-  say: string;
-  cards: Card[];
-  action_id: string | null;
-  status: 'active' | 'executed' | 'dismissed';
-  created_at: number;
-}
 
 export interface ProactiveDeps extends AgentDeps {
   fetchFn?: typeof fetch;
   now?: () => Date;
-  publicBaseUrl?: string;
   ntfyUrl?: string;
   ntfyTopic?: string;
   weatherLat?: string;
@@ -72,65 +59,35 @@ async function fetchWeather(
   }
 }
 
-function insertFeedItem(
-  db: Db,
-  item: Omit<ProactiveFeedItem, 'cards'> & { cards: Card[] },
-): ProactiveFeedItem {
+/** Remembers that someone was told, so they are told once. False when they already were. */
+function announceOnce(db: Db, kind: 'briefing' | 'nudge', key: string, say: string, nowMs: number): boolean {
+  if (db.prepare('SELECT 1 FROM proactive_feed WHERE title = ? LIMIT 1').get(key)) return false;
   db.prepare(
-    'INSERT INTO proactive_feed (id, kind, title, say, cards_json, action_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(
-    item.id,
-    item.kind,
-    item.title,
-    item.say,
-    JSON.stringify(item.cards),
-    item.action_id,
-    item.status,
-    item.created_at,
-  );
-  return item;
+    "INSERT INTO proactive_feed (id, kind, title, say, cards_json, action_id, status, created_at) VALUES (?, ?, ?, ?, '[]', NULL, 'active', ?)",
+  ).run(crypto.randomUUID(), kind, key, say, nowMs);
+  return true;
 }
 
-export function listProactiveFeed(db: Db, limit = 50): ProactiveFeedItem[] {
-  const rows = db
-    .prepare('SELECT id, kind, title, say, cards_json, action_id, status, created_at FROM proactive_feed ORDER BY created_at DESC LIMIT ?')
-    .all(limit) as Array<{
-    id: string;
-    kind: 'briefing' | 'nudge';
-    title: string;
-    say: string;
-    cards_json: string;
-    action_id: string | null;
-    status: 'active' | 'executed' | 'dismissed';
-    created_at: number;
-  }>;
-  return rows.map((r) => ({
-    id: r.id,
-    kind: r.kind,
-    title: r.title,
-    say: r.say,
-    cards: JSON.parse(r.cards_json) as Card[],
-    action_id: r.action_id,
-    status: r.status,
-    created_at: r.created_at,
-  }));
-}
+const localDay = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const clock = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-export async function runMorningBriefing(deps: ProactiveDeps): Promise<ProactiveFeedItem> {
+/** Writes the briefing into a new chat and says it is there. */
+export async function runMorningBriefing(deps: ProactiveDeps): Promise<{ threadId: string; say: string }> {
   const fetchFn = deps.fetchFn ?? fetch;
   const now = (deps.now ?? (() => new Date()))();
-  const lat = deps.weatherLat ?? process.env.WEATHER_LAT ?? '35.6762';
-  const lon = deps.weatherLon ?? process.env.WEATHER_LON ?? '139.6503';
+  const lat = deps.weatherLat ?? process.env.WEATHER_LAT;
+  const lon = deps.weatherLon ?? process.env.WEATHER_LON;
 
   const [cal, weather] = await Promise.all([
     deps.listEvents ? deps.listEvents(24) : listUpcomingEvents(24, fetchFn),
-    fetchWeather(lat, lon, fetchFn),
+    lat && lon ? fetchWeather(lat, lon, fetchFn) : null,
   ]);
 
   const prompt = [
-    `Date/Time: ${now.toISOString()}`,
-    `Calendar configured: ${cal.configured}. Events next 24h: ${JSON.stringify(cal.events)}`,
-    `Weather (${lat}, ${lon}): ${JSON.stringify(weather)}`,
+    `Date/Time: ${now.toString()}`,
+    cal.configured ? `Events next 24h: ${JSON.stringify(cal.events)}` : 'No calendar is connected. Do not mention events.',
+    weather?.available ? `Weather: ${JSON.stringify(weather)}` : 'No weather data. Do not mention the weather.',
     'Write a short, warm morning briefing for the user. Return ONLY valid JSON matching {"say": string, "cards": [...], "chips": [...]} with a helpful summary or timeline card.',
   ].join('\n');
 
@@ -146,35 +103,20 @@ export async function runMorningBriefing(deps: ProactiveDeps): Promise<Proactive
     tools: false,
   });
 
-  const parsed = parseMuseReply(msg.content);
-  const id = crypto.randomUUID();
-  const title = `Morning Briefing (${now.toISOString().slice(0, 10)})`;
-  const item = insertFeedItem(deps.db, {
-    id,
-    kind: 'briefing',
-    title,
-    say: parsed.say,
-    cards: parsed.cards,
-    action_id: null,
-    status: 'active',
-    created_at: now.getTime(),
-  });
-
-  await sendNtfyNotification({
-    serverUrl: deps.ntfyUrl,
-    topic: deps.ntfyTopic,
-    title: 'Morning Briefing',
-    message: parsed.say,
-    fetchFn,
-  });
-
-  return item;
+  const reply = parseMuseReply(msg.content);
+  announceOnce(deps.db, 'briefing', `Morning briefing ${localDay(now)}`, reply.say, now.getTime());
+  const threadId = ensureThread(deps.db, undefined, `Morning briefing, ${now.toLocaleDateString([], { day: 'numeric', month: 'long' })}`);
+  addMessage(deps.db, threadId, { role: 'assistant', content: JSON.stringify(reply) });
+  await notifyPerson({ serverUrl: deps.ntfyUrl, topic: deps.ntfyTopic, title: 'Morning briefing', message: reply.say, fetchFn });
+  return { threadId, say: reply.say };
 }
 
 export interface ConflictDetection {
   kind: 'overlap' | 'back-to-back' | 'starting-soon';
   title: string;
   say: string;
+  /** The same meeting gives the same key on every scan. */
+  key: string;
   event: CalendarEvent;
   relatedEvent?: CalendarEvent;
   suggestedStartIso?: string;
@@ -205,6 +147,7 @@ export function detectCalendarConflicts(events: CalendarEvent[], nowMs: number):
       coveredIds.add(next.id);
       findings.push({
         kind: 'overlap',
+        key: `overlap|${cur.id}|${cur.end}|${next.id}|${next.start}`,
         title: `Overlap: ${cur.summary} & ${next.summary}`,
         say: `"${cur.summary}" overlaps with "${next.summary}". Want me to move "${next.summary}" 15 minutes after "${cur.summary}" ends?`,
         event: next,
@@ -217,6 +160,7 @@ export function detectCalendarConflicts(events: CalendarEvent[], nowMs: number):
       coveredIds.add(next.id);
       findings.push({
         kind: 'back-to-back',
+        key: `back-to-back|${cur.id}|${cur.end}|${next.id}|${next.start}`,
         title: `Back-to-back: ${cur.summary} -> ${next.summary}`,
         say: `"${cur.summary}" and "${next.summary}" have zero buffer between them. Want me to add a 15-minute break?`,
         event: next,
@@ -234,7 +178,8 @@ export function detectCalendarConflicts(events: CalendarEvent[], nowMs: number):
       const mins = Math.max(1, Math.round(diffMs / 60_000));
       findings.push({
         kind: 'starting-soon',
-        title: `Starting in ${mins}m: ${ev.summary}`,
+        key: `soon|${ev.id}|${ev.start}`,
+        title: `${ev.summary} at ${clock(startMs)}`,
         say: `"${ev.summary}" starts in ${mins} minute${mins === 1 ? '' : 's'}.`,
         event: ev,
       });
@@ -244,105 +189,49 @@ export function detectCalendarConflicts(events: CalendarEvent[], nowMs: number):
   return findings;
 }
 
-export async function runConflictWatcher(
-  deps: ProactiveDeps,
-): Promise<{ configured: boolean; detected: number; items: ProactiveFeedItem[] }> {
+/** Tells the person about each upcoming meeting and each clash once. A clash also becomes a chat with a question in it. */
+export async function runConflictWatcher(deps: ProactiveDeps): Promise<{ configured: boolean; told: ConflictDetection[] }> {
   const fetchFn = deps.fetchFn ?? fetch;
   const now = (deps.now ?? (() => new Date()))();
   const cal = deps.listEvents ? await deps.listEvents(24) : await listUpcomingEvents(24, fetchFn);
-  if (!cal.configured) {
-    return { configured: false, detected: 0, items: [] };
+  if (!cal.configured) return { configured: false, told: [] };
+
+  const told: ConflictDetection[] = [];
+  for (const f of detectCalendarConflicts(cal.events, now.getTime())) {
+    if (!announceOnce(deps.db, 'nudge', f.key, f.say, now.getTime())) continue;
+    told.push(f);
+    if (f.suggestedStartIso && f.suggestedEndIso) {
+      const threadId = ensureThread(deps.db, undefined, f.title);
+      addMessage(deps.db, threadId, { role: 'assistant', content: f.say });
+      const start = Date.parse(f.suggestedStartIso);
+      askApproval(deps.db, {
+        threadId,
+        tool: 'reschedule_event',
+        args: { eventId: f.event.id, newStartIso: f.suggestedStartIso, newEndIso: f.suggestedEndIso },
+        action: `Move "${f.event.summary}" to ${clock(start)}`,
+        detail: `${new Date(start).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}, ${clock(start)} to ${clock(Date.parse(f.suggestedEndIso))}, in Google Calendar.`,
+      });
+    }
+    await notifyPerson({ serverUrl: deps.ntfyUrl, topic: deps.ntfyTopic, title: f.title, message: f.say, fetchFn });
   }
-
-  const findings = detectCalendarConflicts(cal.events, now.getTime());
-  const publicBaseUrl = (deps.publicBaseUrl ?? process.env.PUBLIC_BASE_URL ?? 'http://127.0.0.1:8787').replace(/\/+$/, '');
-  const created: ProactiveFeedItem[] = [];
-
-  for (const f of findings) {
-    const existing = deps.db
-      .prepare("SELECT id FROM proactive_feed WHERE status = 'active' AND title = ?")
-      .get(f.title) as { id: string } | undefined;
-    if (existing) continue;
-
-    const threadId = ensureThread(deps.db, undefined, f.title);
-    const approvalId = crypto.randomUUID();
-    const isReschedule = Boolean(f.suggestedStartIso && f.suggestedEndIso);
-    const toolName = isReschedule ? 'reschedule_event' : 'request_approval';
-    const toolArgs = isReschedule
-      ? {
-          eventId: f.event.id,
-          newStartIso: f.suggestedStartIso,
-          newEndIso: f.suggestedEndIso,
-          action: 'Approve Reschedule',
-          detail: f.say,
-        }
-      : {
-          action: 'Acknowledge Reminder',
-          detail: f.say,
-        };
-
-    deps.db
-      .prepare('INSERT INTO approvals (id, thread_id, tool, args, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(approvalId, threadId, toolName, JSON.stringify(toolArgs), now.getTime());
-
-    const cards: Card[] = [
-      {
-        type: 'approval',
-        id: approvalId,
-        action: isReschedule ? 'Approve Reschedule' : 'Upcoming Event',
-        detail: f.say,
-      },
-    ];
-
-    const feedItem = insertFeedItem(deps.db, {
-      id: crypto.randomUUID(),
-      kind: 'nudge',
-      title: f.title,
-      say: f.say,
-      cards,
-      action_id: approvalId,
-      status: 'active',
-      created_at: now.getTime(),
-    });
-    created.push(feedItem);
-
-    await sendNtfyNotification({
-      serverUrl: deps.ntfyUrl,
-      topic: deps.ntfyTopic,
-      title: f.title,
-      message: f.say,
-      actions: buildProactiveActions(publicBaseUrl, approvalId, threadId),
-      fetchFn,
-    });
-  }
-
-  return { configured: true, detected: created.length, items: created };
+  return { configured: true, told };
 }
 
-export function hasTodaysBriefing(db: Db, isoDate: string): boolean {
-  const row = db
-    .prepare("SELECT 1 FROM proactive_feed WHERE kind = 'briefing' AND title LIKE ? LIMIT 1")
-    .get(`%${isoDate}%`);
-  return Boolean(row);
-}
-
-export async function catchUpMissedBriefing(deps: ProactiveDeps): Promise<ProactiveFeedItem | null> {
-  const now = (deps.now ?? (() => new Date()))();
-  if (now.getHours() < 8) return null;
-  const today = now.toISOString().slice(0, 10);
-  if (hasTodaysBriefing(deps.db, today)) return null;
-  return runMorningBriefing(deps);
+export function hasTodaysBriefing(db: Db, now: Date): boolean {
+  return Boolean(db.prepare('SELECT 1 FROM proactive_feed WHERE title = ? LIMIT 1').get(`Morning briefing ${localDay(now)}`));
 }
 
 export function startProactiveScheduler(deps: ProactiveDeps): () => void {
+  // Off unless asked for: it runs the model, which would load it into graphics memory while someone is gaming.
+  const briefing = process.env.MORNING_BRIEFING === '1';
   let lastBriefingDate = '';
   let lastScanAt = 0;
   const FIFTEEN_MIN_MS = 15 * 60_000;
 
   const tick = async () => {
     const now = (deps.now ?? (() => new Date()))();
-    const today = now.toISOString().slice(0, 10);
-    if (now.getHours() >= 8 && lastBriefingDate !== today && !hasTodaysBriefing(deps.db, today)) {
+    const today = localDay(now);
+    if (briefing && now.getHours() >= 8 && lastBriefingDate !== today && !hasTodaysBriefing(deps.db, now)) {
       lastBriefingDate = today;
       try {
         await runMorningBriefing(deps);
@@ -365,7 +254,6 @@ export function startProactiveScheduler(deps: ProactiveDeps): () => void {
     }
   };
 
-  // Catch up on a missed 08:00 briefing shortly after server start
   const bootTimer = setTimeout(() => {
     void tick();
   }, 3000);

@@ -227,8 +227,9 @@ export function selectTools(tools: boolean): typeof OLLAMA_TOOLS | undefined {
   );
 }
 
-export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
+export function ollamaChat(ollamaUrl: string, currentModel: string | (() => string)): ChatFn {
   return async ({ messages, tools, onToken, signal }) => {
+    const model = typeof currentModel === 'string' ? currentModel : currentModel();
     const activeTools = selectTools(tools);
 
     if (isOpenAiCompatUrl(ollamaUrl)) {
@@ -304,6 +305,39 @@ export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
     }
     return { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) };
   };
+}
+
+export interface InstalledModel {
+  name: string;
+  sizeBytes: number;
+}
+
+/** What Ollama has installed, or nothing when it can't be reached. */
+export async function listOllamaModels(ollamaUrl: string): Promise<InstalledModel[]> {
+  const openAi = isOpenAiCompatUrl(ollamaUrl);
+  try {
+    const res = await fetch(openAi ? `${ollamaUrl.replace(/\/+$/, '')}/models` : `${ollamaUrl}/api/tags`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return [];
+    const body = (await res.json()) as { models?: Array<{ name: string; size?: number }>; data?: Array<{ id: string }> };
+    return openAi
+      ? (body.data ?? []).map((m) => ({ name: m.id, sizeBytes: 0 }))
+      : (body.models ?? []).map((m) => ({ name: m.name, sizeBytes: m.size ?? 0 }));
+  } catch {
+    return [];
+  }
+}
+
+/** Frees the graphics memory a model holds, so the next one fits. */
+export async function unloadModel(ollamaUrl: string, model: string): Promise<void> {
+  if (isOpenAiCompatUrl(ollamaUrl)) return;
+  await fetch(`${ollamaUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, keep_alive: 0 }),
+    signal: AbortSignal.timeout(5000),
+  }).catch(() => {});
 }
 
 export async function ollamaStatus(

@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult } from './platform.ts';
+import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult, type WindowTarget } from './platform.ts';
 import { getKillSignal, isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
 
 const execFileAsync = promisify(execFile);
@@ -146,6 +146,96 @@ if (-not $p) { throw "Window not found" }
     const url = `https://www.google.com/search?q=${encodeURIComponent(query.trim())}`;
     await runPs('Start-Process -FilePath $env:MOCHI_URL', { MOCHI_URL: url });
     return { ok: true, url, message: `Searched for "${query.trim()}".` };
+  }
+
+  async typingTarget(): Promise<WindowTarget | null> {
+    const script = `
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class MochiFront {
+  delegate bool Each(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each cb, IntPtr l);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
+  // Top window first. Skips Mochi (the app, or a browser tab showing it), tool windows and hidden store apps.
+  public static string Find(uint mochi) {
+    string found = "";
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h) || IsIconic(h)) return true;
+      if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
+      int cloaked = 0;
+      DwmGetWindowAttribute(h, 14, out cloaked, 4);
+      if (cloaked != 0) return true;
+      var s = new StringBuilder(512);
+      GetWindowText(h, s, 512);
+      string title = s.ToString();
+      if (title == "" || title == "Program Manager" || title == "Mochi" || title.StartsWith("Mochi - ")) return true;
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      if (mochi != 0 && pid == mochi) return true;
+      found = h.ToInt64() + "|" + pid + "|" + title;
+      return false;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$parts = [MochiFront]::Find([uint32]$env:MOCHI_PID).Split('|', 3)
+if ($parts.Count -eq 3) {
+  $p = Get-Process -Id ([int]$parts[1]) -ErrorAction SilentlyContinue
+  Write-Output "$($parts[0])|$($p.ProcessName)|$($parts[2])"
+}
+`;
+    const out = await runPs(script, { MOCHI_PID: String(Number(process.env.MOCHI_DESKTOP_PID) || 0) });
+    const [handle, app, ...title] = out.split('|');
+    return handle ? { handle, app: app ?? '', title: title.join('|') } : null;
+  }
+
+  async focusWindow(handle: string): Promise<boolean> {
+    // Windows only lets the program in front hand over the front, so borrow its input queue for a moment.
+    const script = `
+Add-Type @"
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+public class MochiFocus {
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int n);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  public static bool Go(long handle) {
+    var h = new IntPtr(handle);
+    if (!IsWindow(h)) return false;
+    if (IsIconic(h)) ShowWindow(h, 9);
+    for (int i = 0; i < 10; i++) {
+      var front = GetForegroundWindow();
+      if (front == h) return true;
+      uint me = GetCurrentThreadId(), other = GetWindowThreadProcessId(front, IntPtr.Zero);
+      bool joined = other != 0 && other != me && AttachThreadInput(me, other, true);
+      BringWindowToTop(h);
+      SetForegroundWindow(h);
+      if (joined) AttachThreadInput(me, other, false);
+      Thread.Sleep(60);
+    }
+    return GetForegroundWindow() == h;
+  }
+}
+"@
+Write-Output ([MochiFocus]::Go([long]$env:MOCHI_HWND))
+`;
+    return (await runPs(script, { MOCHI_HWND: handle })) === 'True';
   }
 
   async typeText(text: string) {
@@ -295,6 +385,11 @@ for ($i = 0; $i -lt [int]$env:MOCHI_REP; $i++) {
       return [];
     }
   }
+}
+
+/** The given adapter, or the real one. Undefined where Mochi can't control the PC. */
+export function currentAdapter(given?: PlatformAdapter): PlatformAdapter | undefined {
+  return given ?? (process.platform === 'win32' ? new WindowsPlatformAdapter() : undefined);
 }
 
 export function createPlatformAdapter(): PlatformAdapter {

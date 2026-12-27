@@ -122,20 +122,19 @@ function sanitizeThreads(raw: unknown): ChatThread[] {
   });
 }
 
-export async function loadThreads(): Promise<ChatThread[]> {
-  try {
-    const stored = sanitizeThreads(await get<unknown>(THREADS_KEY));
-    if (stored.length > 0) {
-      return stored;
-    }
-  } catch {
-    // Fall through to localStorage
-  }
+const newest = (threads: ChatThread[]) => Math.max(0, ...threads.map((t) => t.updatedAt || 0));
 
+export async function loadThreads(): Promise<ChatThread[]> {
   const fallback = sanitizeThreads(readLocalFallback<unknown>(THREADS_KEY));
-  if (fallback.length > 0) {
-    return fallback;
+  let stored: ChatThread[] = [];
+  try {
+    stored = sanitizeThreads(await get<unknown>(THREADS_KEY));
+  } catch {
+    // Use the fallback
   }
+  // The fallback is only written when IndexedDB failed, so it can be the newer of the two.
+  const best = newest(fallback) > newest(stored) ? fallback : stored;
+  if (best.length > 0) return best;
 
   const isDemoMode =
     typeof window !== 'undefined' &&
@@ -144,11 +143,11 @@ export async function loadThreads(): Promise<ChatThread[]> {
 }
 
 export async function saveThreads(threads: ChatThread[]): Promise<void> {
-  writeLocalFallback(THREADS_KEY, threads);
   try {
     await set(THREADS_KEY, threads);
+    removeLocalFallback(THREADS_KEY);
   } catch {
-    // localStorage fallback already written
+    writeLocalFallback(THREADS_KEY, threads);
   }
 }
 

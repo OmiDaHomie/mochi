@@ -93,12 +93,16 @@ export async function runSavedRoutine(params: {
   adapter?: PlatformAdapter;
   config?: SafetyConfig;
   logPath?: string;
+  signal?: AbortSignal;
 }): Promise<{ ok: boolean; status: 'executed' | 'require_approval' | 'blocked' | 'error'; message: string; durationMs: number }> {
   const started = Date.now();
   const adapter = params.adapter ?? createPlatformAdapter();
   const doneMsgs: string[] = [];
 
   for (const step of params.routine.steps) {
+    if (params.signal?.aborted) {
+      return { ok: false, status: 'error', message: `Stopped "${params.routine.name}".`, durationMs: Date.now() - started };
+    }
     const res = await executePcAction({
       tool: step.tool,
       args: step.args ?? {},

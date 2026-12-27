@@ -25,8 +25,8 @@ $conds = $types | ForEach-Object {
 }
 $orCond = New-Object System.Windows.Automation.OrCondition($conds)
 
-function Invoke-Inspect {
-  $hwnd = [MochiUiaWin]::GetForegroundWindow()
+function Invoke-Inspect([long]$handle = 0) {
+  $hwnd = if ($handle -ne 0) { [IntPtr]$handle } else { [MochiUiaWin]::GetForegroundWindow() }
   if ($hwnd -eq [IntPtr]::Zero) {
     return '{"ok":false,"elements":[],"error":"No active window"}'
   }
@@ -166,8 +166,8 @@ while ($true) {
   $line = [Console]::In.ReadLine()
   if ($null -eq $line -or $line -eq "quit") { break }
   try {
-    if ($line -eq "inspect") {
-      $json = Invoke-Inspect
+    if ($line -match '^inspect(?:\s+(\d+))?$') {
+      $json = Invoke-Inspect ([long]$Matches[1])
       [Console]::Out.WriteLine("MOCHI_UIA_JSON:$json")
     } elseif ($line -match '^invoke\s+(\d+)$') {
       $json = Invoke-UiElementById ([int]$Matches[1])

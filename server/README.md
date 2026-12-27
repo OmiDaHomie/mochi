@@ -36,9 +36,10 @@ See `.env.example` for a ready-to-copy template.
 | `GOOGLE_CREDENTIALS_PATH` | `./credentials.json` | Optional Google OAuth2 client credentials JSON. |
 | `GOOGLE_TOKEN_PATH` | `./token.json` | Optional Google OAuth2 token JSON. |
 | `NTFY_URL` / `NTFY_TOPIC` | `https://ntfy.sh` / none | Optional ntfy server & topic for push notifications. |
-| `PUBLIC_BASE_URL` | `http://127.0.0.1:8787` | Base URL for ntfy action buttons. |
-| `WEATHER_LAT` / `WEATHER_LON` | `35.6762` / `139.6503` | Coordinates for Open-Meteo morning briefing weather. |
-| `PROACTIVE_ENABLED` | `1` | Set to `0` to disable 08:00 briefing & 15m conflict/reminder ticks. |
+| `MORNING_BRIEFING` | off | Set to `1` for a briefing in a new chat at 08:00. It loads the model. |
+| `WEATHER_LAT` / `WEATHER_LON` | none | Your place, for weather in the briefing. |
+| `PROACTIVE_ENABLED` | `1` | Set to `0` to turn off reminders, calendar notices and the briefing. |
+| `SETTINGS_PATH` | `settings.json` | Safety choices, mode and model picked in the app. |
 | `TELEGRAM_BOT_TOKEN` | none | Optional Telegram bot token for long-polling. |
 | `TELEGRAM_ALLOWED_CHAT_ID` | none | Strict single-user Telegram chat ID allowlist. |
 
@@ -46,10 +47,10 @@ Needs Node 22.5+ (built-in `node:sqlite`).
 
 ## API Endpoints
 
-- **Core & Health:** `GET /health`, `POST /chat` (SSE), `GET /threads`, `GET /threads/:id`, `DELETE /threads/:id`
-- **Approvals & Proactive:** `GET /approvals`, `POST /approvals/:id`, `GET /proactive/feed`, `POST /proactive/briefing`, `POST /proactive/scan`, `POST /api/actions/:id/execute`, `POST /api/actions/:id/dismiss`
-- **Tasks, Reminders, Goals, Docs, Memory:** `GET/POST /tasks`, `POST /tasks/:id/cancel`, `GET/POST/DELETE /reminders`, `GET/POST/DELETE /goals`, `POST /goals/:id/steps/:idx`, `GET/POST/DELETE /artifacts`, `POST /documents`, `GET/DELETE /memory`
-- **PC Control & Audit:** `GET /pc/status`, `POST /pc/safety`, `POST /pc/kill`, `POST /pc/reset-kill`, `POST /pc/speak`, `GET /activity`
+- **Core & Health:** `GET /health`, `POST /chat` (SSE), `POST /chat/stop`, `GET /models`, `POST /model`, `GET /threads`, `GET /threads/:id`, `DELETE /threads/:id`
+- **Approvals:** `GET /approvals`, `POST /approvals/:id` (SSE)
+- **Tasks, Notes, Reminders, Memory:** `GET/POST/PATCH/DELETE /workspace/tasks`, `GET/POST/PATCH/DELETE /notes`, `GET/POST/DELETE /reminders`, `GET/DELETE /memory`
+- **PC Control & Audit:** `GET /pc/status`, `POST /pc/safety`, `POST /pc/kill`, `POST /pc/reset`, `POST /pc/cancel`, `POST /pc/speak`
 - **Google OAuth:** `POST /auth/google/credentials`, `POST /auth/google/start-session`, `GET /auth/google/start`, `GET /auth/google/callback`, `POST /auth/google/disconnect`
 
 ## Tests & Eval
