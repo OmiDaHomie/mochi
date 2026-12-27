@@ -4,19 +4,19 @@
 
 ## Meet the 9 Flavour Themes
 
-Every theme switches both the app palette and Mochi's matching claymorphic sprite automatically:
+Mochi is a grilled rice cake with a seaweed belt. Each flavour changes the app's colours and Mochi's, and every flavour has the same eight moods, from asleep to waiting for your answer. `scripts/mascot.py` draws them all.
 
 | Kinako | Pistachio | Chocolate |
 | :---: | :---: | :---: |
-| <img src="public/mochi-kinako.webp" width="140" alt="Kinako Mochi" /> | <img src="public/mochi-pistachio.webp" width="140" alt="Pistachio Mochi" /> | <img src="public/mochi-chocolate.webp" width="140" alt="Chocolate Mochi" /> |
+| <img src="public/mochi-kinako.webp" width="104" alt="Kinako Mochi" /> | <img src="public/mochi-pistachio.webp" width="104" alt="Pistachio Mochi" /> | <img src="public/mochi-chocolate.webp" width="104" alt="Chocolate Mochi" /> |
 | **Crème Brûlée** | **Midnight** | **Strawberry** |
-| <img src="public/mochi-creme-brulee.webp" width="140" alt="Crème Brûlée Mochi" /> | <img src="public/mochi-midnight.webp" width="140" alt="Midnight Mochi" /> | <img src="public/mochi-strawberry.webp" width="140" alt="Strawberry Mochi" /> |
+| <img src="public/mochi-creme-brulee.webp" width="104" alt="Crème Brûlée Mochi" /> | <img src="public/mochi-midnight.webp" width="104" alt="Midnight Mochi" /> | <img src="public/mochi-strawberry.webp" width="104" alt="Strawberry Mochi" /> |
 | **Matcha** | **Taro** | **Sesame** |
-| <img src="public/mochi-matcha.webp" width="140" alt="Matcha Mochi" /> | <img src="public/mochi-taro.webp" width="140" alt="Taro Mochi" /> | <img src="public/mochi-sesame.webp" width="140" alt="Sesame Mochi" /> |
+| <img src="public/mochi-matcha.webp" width="104" alt="Matcha Mochi" /> | <img src="public/mochi-taro.webp" width="104" alt="Taro Mochi" /> | <img src="public/mochi-sesame.webp" width="104" alt="Sesame Mochi" /> |
 
 ## Key Features
 
-- **Kinako Hearth UI (PWA + Desktop):** Unified chat, SQLite-backed **Notes & Ideas** (with `All / Notes / Ideas` filter, tags, pin, promote to task, Undo delete) and **Tasks** (quick-add, priority, due date, inline edit, Undo delete), **`Ctrl+K` Command Palette**, 8 structured card renderers, and **9 flavour themes with matching claymorphic Mochi sprites** (`Kinako`, `Pistachio`, `Chocolate`, `Crème Brûlée`, `Midnight`, `Strawberry`, `Matcha`, `Taro`, `Sesame`).
+- **One app for PC and phone:** Chat, with your chats and today's tasks beside it in a PC-sized window, SQLite-backed **Notes & Ideas** (with `All / Notes / Ideas` filter, tags, pin, promote to task, Undo delete) and **Tasks** (quick-add, priority, due date, inline edit, Undo delete), **`Ctrl+K` Command Palette**, 8 structured card renderers, and **9 flavour themes with matching pixel art Mochis** (`Kinako`, `Pistachio`, `Chocolate`, `Crème Brûlée`, `Midnight`, `Strawberry`, `Matcha`, `Taro`, `Sesame`).
 - **Deterministic Fast Command Router:** Sub-millisecond local routing for common PC commands (app launch/focus, media controls, system info, time, URLs) with zero LLM latency.
 - **Playwright Browser Automation + SSRF Guard:** Read, search, and interact with public webpages while blocking private/loopback/link-local/CGNAT IPs (including DNS-resolved and redirect targets) and password/banking domains.
 - **Windows PC Control + Safety Gate:** App allowlist, permanent hard-blocklist for password managers & banking apps, approval-gated destructive actions, per-tool Trusted / Turbo Mode, JSONL audit log, and an instant global Kill Switch.
@@ -145,12 +145,11 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **202** (`24` PWA + `161` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **206** (`28` PWA + `161` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 
 - **Office adapters:** Structured local readers/writers for Word, Excel, and PowerPoint workflows.
-- **Full per-state sprite packs:** Add `typing`, `happy`, `listening`, and `sleeping` expressions for each of the 9 flavour themes.
 - **Live hardware benchmarks:** End-to-end measurements for `Windows.Media.Ocr`, `gemma4:12b` ↔ `qwen3:14b` VRAM swap, and hands-free voice barge-in.
 
 ## License

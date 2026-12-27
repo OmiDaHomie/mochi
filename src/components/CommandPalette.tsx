@@ -41,7 +41,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const items = useMemo<PaletteItem[]>(() => {
     const base: PaletteItem[] = [
       { id: 'tab-chat', label: 'Go to Chat', icon: <MessageCircle className="h-4 w-4" />, run: () => onNavigate('chat') },
-      { id: 'tab-notes', label: 'Go to Notes & Ideas', icon: <FileText className="h-4 w-4" />, run: () => onNavigate('notebook') },
+      { id: 'tab-notes', label: 'Go to Notes', icon: <FileText className="h-4 w-4" />, run: () => onNavigate('notebook') },
       { id: 'tab-tasks', label: 'Go to Tasks', icon: <CheckSquare className="h-4 w-4" />, run: () => onNavigate('tasks') },
       { id: 'tab-settings', label: 'Go to Settings', icon: <Settings className="h-4 w-4" />, run: () => onNavigate('settings') },
       { id: 'live-toggle', label: 'Toggle Mochi Live Bar', subtitle: 'Alt+Space', icon: <Play className="h-4 w-4" />, run: onToggleLive },
@@ -105,7 +105,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onClose();
               }
             }}
-            className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--ink-muted)]"
+            className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--ink-muted)]"
             autoFocus
           />
           <button type="button" onClick={onClose} className="text-[var(--ink-muted)]" aria-label="Close">
@@ -114,7 +114,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         </div>
         <div className="max-h-[300px] overflow-y-auto p-1.5">
           {items.length === 0 ? (
-            <p className="px-3 py-4 text-center text-[12px] text-[var(--ink-muted)]">No matches.</p>
+            <p className="px-3 py-4 text-center text-[13px] text-[var(--ink-muted)]">No matches.</p>
           ) : (
             items.map((item) => (
               <button
@@ -124,14 +124,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   item.run();
                   onClose();
                 }}
-                className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] hover:bg-[var(--bg-surface-soft)]"
+                className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[14px] hover:bg-[var(--bg-surface-soft)]"
               >
                 <span className="flex min-w-0 items-center gap-2.5">
                   {item.icon}
                   <span className="truncate font-medium">{item.label}</span>
                 </span>
                 {item.subtitle && (
-                  <span className="shrink-0 text-[10.5px] text-[var(--ink-muted)]">{item.subtitle}</span>
+                  <span className="shrink-0 text-[13px] text-[var(--ink-muted)]">{item.subtitle}</span>
                 )}
               </button>
             ))

@@ -210,7 +210,7 @@ async function createWindow() {
   const { display } = getResolvedDisplay(windowPrefs.mainDisplayIndex);
   const wa = display.workArea;
   const savedBounds = windowPrefs.rememberBounds && windowPrefs.bounds ? windowPrefs.bounds : null;
-  const width = savedBounds?.width && savedBounds.width >= 380 ? savedBounds.width : 500;
+  const width = savedBounds?.width && savedBounds.width >= 380 ? savedBounds.width : Math.min(1240, wa.width - 40);
   const height = savedBounds?.height && savedBounds.height >= 620 ? savedBounds.height : Math.min(860, wa.height - 40);
   const x =
     savedBounds &&
@@ -235,7 +235,7 @@ async function createWindow() {
     height,
     minWidth: 380,
     minHeight: 620,
-    backgroundColor: '#120f0d',
+    backgroundColor: '#161311',
     icon: loadAppIcon(),
     autoHideMenuBar: true,
     alwaysOnTop: Boolean(windowPrefs.alwaysOnTop),

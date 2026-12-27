@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Monitor, Play, Sparkles, Trash2 } from 'lucide-react';
+import { Play, Trash2 } from 'lucide-react';
 import type { DesktopWindowPrefs, DisplayInfo } from '../types';
 import {
   apiDeleteRoutine,
@@ -7,6 +7,7 @@ import {
   apiRunRoutine,
   type SavedRoutineItem,
 } from '../lib/workspaceClient';
+import { Fold } from './Fold';
 
 interface DesktopSettingsSectionProps {
   agentServerUrl: string;
@@ -14,6 +15,7 @@ interface DesktopSettingsSectionProps {
 }
 
 const MODES = ['observe', 'guide', 'assist', 'act'] as const;
+const MODE_LABEL: Record<string, string> = { observe: 'Observe', guide: 'Guide', assist: 'Assist', act: 'Act' };
 const PROACTIVITY = [
   { id: 'off', label: 'Off' },
   { id: 'on_ask', label: 'On ask' },
@@ -101,27 +103,18 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Window & Monitor Placement */}
-      <section className="rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-4 space-y-3 shadow-[var(--shadow-clay)]">
-        <div className="flex items-center gap-2">
-          <Monitor className="h-4 w-4 text-[var(--accent)]" />
-          <h3 className="text-[14px] font-bold">Window & Monitor Placement</h3>
-        </div>
-        {!isDesktop ? (
-          <p className="text-[12px] text-[var(--ink-muted)]">
-            Open Mochi in the desktop app to choose which monitor Mochi and the Live Bar launch on.
-          </p>
-        ) : (
-          <div className="space-y-3">
+    <>
+      {isDesktop && (
+      <Fold title="Windows and monitors">
+        <div className="space-y-3">
             <div className="space-y-1">
-              <label className="text-[12px] font-medium text-[var(--ink-muted)]">
+              <label className="text-[13px] font-medium text-[var(--ink-muted)]">
                 Open Mochi main window on
               </label>
               <select
                 value={prefs.mainDisplayIndex}
                 onChange={(e) => void updatePrefs({ mainDisplayIndex: Number(e.target.value) })}
-                className="w-full rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] px-3 py-2 text-[13px] outline-none focus:border-[var(--accent)]"
+                className="w-full rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] px-3 py-2 text-[14px] outline-none focus:border-[var(--accent)]"
               >
                 {displays.map((d) => (
                   <option key={d.id} value={d.index}>
@@ -131,13 +124,13 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
               </select>
             </div>
             <div className="space-y-1">
-              <label className="text-[12px] font-medium text-[var(--ink-muted)]">
+              <label className="text-[13px] font-medium text-[var(--ink-muted)]">
                 Open Live Bar on
               </label>
               <select
                 value={prefs.liveDisplayIndex}
                 onChange={(e) => void updatePrefs({ liveDisplayIndex: Number(e.target.value) })}
-                className="w-full rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] px-3 py-2 text-[13px] outline-none focus:border-[var(--accent)]"
+                className="w-full rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] px-3 py-2 text-[14px] outline-none focus:border-[var(--accent)]"
               >
                 <option value={-1}>Same as main window</option>
                 {displays.map((d) => (
@@ -147,7 +140,7 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-1 gap-2 pt-1 text-[12.5px]">
+            <div className="grid grid-cols-1 gap-2 pt-1 text-[14px]">
               {[
                 { key: 'alwaysOnTop', label: 'Keep Mochi always on top' },
                 { key: 'startMinimized', label: 'Start minimized to tray' },
@@ -165,26 +158,21 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
               ))}
             </div>
           </div>
-        )}
-      </section>
+      </Fold>
+      )}
 
-      {/* Live Assist Mode & Proactivity */}
-      <section className="rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-4 space-y-3 shadow-[var(--shadow-clay)]">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-          <h3 className="text-[14px] font-bold">Live Assist</h3>
-        </div>
+      <Fold title="Live assist" value={MODE_LABEL[controlMode] ?? controlMode}><div className="space-y-4">
         <div className="space-y-1.5">
-          <p className="text-[12px] text-[var(--ink-muted)]">Default interaction mode</p>
+          <p className="text-[13px] text-[var(--ink-muted)]">What Mochi may do on screen</p>
           <div className="grid grid-cols-4 gap-1.5">
             {MODES.map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => void setMode(m)}
-                className={`rounded-xl py-1.5 text-[11.5px] font-semibold capitalize transition-colors ${
+                className={`rounded-xl py-1.5 text-[13px] font-medium capitalize transition-colors ${
                   controlMode === m
-                    ? 'bg-[var(--accent)] text-white'
+                    ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
                     : 'bg-[var(--bg-surface-soft)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
                 }`}
               >
@@ -194,16 +182,16 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
           </div>
         </div>
         <div className="space-y-1.5">
-          <p className="text-[12px] text-[var(--ink-muted)]">Proactivity</p>
+          <p className="text-[13px] text-[var(--ink-muted)]">When Mochi speaks up</p>
           <div className="grid grid-cols-4 gap-1.5">
             {PROACTIVITY.map((p) => (
               <button
                 key={p.id}
                 type="button"
                 onClick={() => void setProactivityLevel(p.id)}
-                className={`rounded-xl py-1.5 text-[11px] font-semibold transition-colors ${
+                className={`rounded-xl py-1.5 text-[13px] font-medium transition-colors ${
                   proactivity === p.id
-                    ? 'bg-[var(--accent)]/20 text-[var(--accent)] border border-[var(--accent)]/40'
+                    ? 'bg-[color-mix(in_srgb,var(--accent)_20%,transparent)] text-[var(--accent)] border border-[color-mix(in_srgb,var(--accent)_40%,transparent)]'
                     : 'bg-[var(--bg-surface-soft)] text-[var(--ink-muted)] border border-transparent'
                 }`}
               >
@@ -212,25 +200,20 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
             ))}
           </div>
         </div>
-        <div className="rounded-xl bg-[var(--bg-surface-soft)] px-3 py-2 text-[11px] text-[var(--ink-muted)] space-y-0.5">
+        <div className="rounded-xl bg-[var(--bg-surface-soft)] px-3 py-2 text-[13px] text-[var(--ink-muted)] space-y-0.5">
           <p><b>Alt+Space</b> toggle Live Bar · <b>Alt+Shift+M</b> switch monitor</p>
-          <p><b>PageDown</b> voice on/off · <b>Ctrl+Shift+K</b> kill switch · <b>Ctrl+K</b> palette</p>
+          <p><b>PageDown</b> voice on/off · <b>Ctrl+Shift+K</b> emergency stop · <b>Ctrl+K</b> search everything</p>
         </div>
-      </section>
+      </div></Fold>
 
-      {/* Saved Routines */}
-      <section className="rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-4 space-y-2.5 shadow-[var(--shadow-clay)]">
-        <div className="flex items-center justify-between">
-          <h3 className="text-[14px] font-bold">Saved Routines</h3>
-          <span className="text-[11px] text-[var(--ink-muted)]">{routines.length} saved</span>
-        </div>
+      <Fold title="Routines" value={routines.length ? String(routines.length) : 'None'}><div className="space-y-2.5">
         {statusMsg && (
-          <p className="rounded-lg bg-[var(--bg-surface-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-primary)]">
+          <p className="rounded-lg bg-[var(--bg-surface-soft)] px-2.5 py-1.5 text-[13px] text-[var(--ink-primary)]">
             {statusMsg}
           </p>
         )}
         {routines.length === 0 ? (
-          <p className="text-[12px] text-[var(--ink-muted)]">
+          <p className="text-[13px] text-[var(--ink-muted)]">
             No saved routines yet. Record one with Teach-by-Demonstration.
           </p>
         ) : (
@@ -241,14 +224,14 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
                 className="flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-surface-soft)] px-3 py-2"
               >
                 <div className="min-w-0">
-                  <p className="truncate text-[12.5px] font-semibold capitalize">{r.name}</p>
-                  <p className="text-[10.5px] text-[var(--ink-muted)]">{r.steps.length} steps</p>
+                  <p className="truncate text-[16px] font-medium capitalize">{r.name}</p>
+                  <p className="text-[13px] text-[var(--ink-muted)]">{r.steps.length} steps</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={() => void handleRunRoutine(r.name)}
-                    className="rounded-lg p-1.5 text-[var(--accent)] hover:bg-[var(--accent)]/15"
+                    className="rounded-lg p-1.5 text-[var(--accent)] hover:bg-[color-mix(in_srgb,var(--accent)_15%,transparent)]"
                     title="Run routine"
                   >
                     <Play className="h-3.5 w-3.5" />
@@ -266,7 +249,7 @@ export const DesktopSettingsSection: React.FC<DesktopSettingsSectionProps> = ({
             ))}
           </div>
         )}
-      </section>
-    </div>
+      </div></Fold>
+    </>
   );
 };

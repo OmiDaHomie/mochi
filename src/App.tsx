@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
 import type {
   AppSettings,
   ChatMessage,
@@ -55,6 +54,9 @@ import { buildSystemPrompt } from './lib/persona';
 import { BRAND } from './brand';
 import { ChatView } from './components/ChatView';
 import { SettingsView } from './components/SettingsView';
+import { Sidebar } from './components/Sidebar';
+import { TodayPanel } from './components/TodayPanel';
+import { dueNow } from './lib/dueDates';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { BottomDock } from './components/BottomDock';
 import { NotesView } from './components/NotesView';
@@ -78,6 +80,9 @@ import {
   type LocalTaskItem,
 } from './lib/localData';
 import { apiRunRoutine } from './lib/workspaceClient';
+
+/** Placeholder titles, replaced by the first message. The older ones are still in saved history. */
+const UNTITLED = new Set(['New chat', 'New Chat', 'New Local Chat']);
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
@@ -105,6 +110,7 @@ export default function App() {
   };
   const [liveTokensPerSec, setLiveTokensPerSec] = useState<number | null>(null);
   const [killSwitchActive, setKillSwitchActive] = useState(false);
+  const [isLive, setIsLive] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [lastResponseMs, setLastResponseMs] = useState<number | null>(null);
   const [tasks, setTasks] = useState<LocalTaskItem[]>(INITIAL_TASKS);
@@ -487,7 +493,7 @@ export default function App() {
       };
 
       const updatedTitle =
-        activeThread.messages.length <= 1 && activeThread.title === 'New Local Chat'
+        activeThread.messages.length <= 1 && UNTITLED.has(activeThread.title)
           ? imaginePrompt.slice(0, 34)
           : undefined;
 
@@ -550,7 +556,7 @@ export default function App() {
     };
 
     const updatedTitle =
-      activeThread.messages.length <= 1 && activeThread.title === 'New Local Chat'
+      activeThread.messages.length <= 1 && UNTITLED.has(activeThread.title)
         ? text.slice(0, 34)
         : undefined;
 
@@ -836,9 +842,15 @@ export default function App() {
   };
 
   const handleNewChat = () => {
+    const empty = threads.find((t) => !t.messages.some((m) => m.role === 'user'));
+    if (empty) {
+      setActiveThreadId(empty.id);
+      setActiveTab('chat');
+      return;
+    }
     const newThread: ChatThread = {
       id: `thread-${Date.now()}`,
-      title: 'New Local Chat',
+      title: 'New chat',
       updatedAt: Date.now(),
       messages: [
         {
@@ -887,7 +899,7 @@ export default function App() {
       if (next.length === 0) {
         const freshThread: ChatThread = {
           id: `thread-${Date.now()}`,
-          title: 'New Local Chat',
+          title: 'New chat',
           updatedAt: Date.now(),
           messages: [],
         };
@@ -1175,19 +1187,30 @@ export default function App() {
               ? 'happy'
               : 'idle';
 
+  const selectTab = (tab: DockTab) => {
+    setShowSettings(false);
+    setActiveTab(tab);
+  };
+
   return (
-    <div className="min-h-[100dvh] w-full bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex justify-center">
-      <div className="relative flex h-[100dvh] w-full max-w-[430px] flex-col overflow-hidden bg-[var(--bg-canvas)]">
-        <AnimatePresence mode="wait" initial={false}>
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <Sidebar
+        activeTab={showSettings ? 'settings' : activeTab}
+        onSelectTab={selectTab}
+        threads={threads}
+        activeThreadId={activeThreadId}
+        onSelectThread={(id) => {
+          setActiveThreadId(id);
+          selectTab('chat');
+        }}
+        onNewChat={handleNewChat}
+        onDeleteThread={handleDeleteThread}
+        mascotState={isLive ? 'listening' : mascotState}
+        connected={hardware.connected}
+      />
+      <div className="relative flex min-w-0 flex-1 flex-col">
           {showSettings ? (
-            <motion.div
-              key="settings"
-              initial={{ x: '100%', opacity: 0.9 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: '100%', opacity: 0.9 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-              className="flex flex-1 flex-col min-h-0 overflow-y-auto"
-            >
+            <div className="flex min-h-0 flex-1 flex-col">
               <SettingsView
                 settings={settings}
                 hardware={hardware}
@@ -1195,20 +1218,16 @@ export default function App() {
                 onUpdateSettings={updateSettings}
                 onUpdateHardware={updateHardware}
                 onUpdateModels={setModels}
-                onBack={() => setShowSettings(false)}
               />
-            </motion.div>
+            </div>
           ) : (
-            <motion.div
-              key="main"
-              initial={{ x: '-16%', opacity: 0.85 }}
-              animate={{ x: 0, opacity: 1 }}
-              exit={{ x: '-16%', opacity: 0.85 }}
-              transition={{ type: 'spring', stiffness: 360, damping: 34 }}
-              className="flex flex-1 flex-col min-h-0"
-            >
+            <div className="flex min-h-0 flex-1 flex-col">
               {activeTab === 'chat' ? (
                 <ChatView
+                  threadTitle={activeThread?.title ?? ''}
+                  dueTasks={dueNow(wsTasks)}
+                  isLive={isLive}
+                  onLiveChange={setIsLive}
                   messages={activeThread?.messages ?? []}
                   settings={settings}
                   hardware={hardware}
@@ -1220,7 +1239,6 @@ export default function App() {
                   ttsEnabled={ttsEnabled}
                   lastResponseMs={lastResponseMs}
                   onOpenSidebar={() => setSidebarOpen(true)}
-                  onOpenSettings={() => setActiveTab('settings')}
                   onToggleKillSwitch={handleToggleKillSwitch}
                   onToggleTts={() => setTtsEnabled((prev) => !prev)}
                   onSendMessage={(text, images, forceImagine) =>
@@ -1250,7 +1268,7 @@ export default function App() {
                   onUndoDelete={async (t) => handleWsCreateTask({ title: t.title, priority: t.priority, dueDate: t.dueDate })}
                 />
               ) : activeTab === 'settings' ? (
-                <div className="flex flex-1 flex-col min-h-0 overflow-y-auto">
+                <div className="flex min-h-0 flex-1 flex-col">
                   <SettingsView
                     settings={settings}
                     hardware={hardware}
@@ -1258,7 +1276,6 @@ export default function App() {
                     onUpdateSettings={updateSettings}
                     onUpdateHardware={updateHardware}
                     onUpdateModels={setModels}
-                    onBack={() => setActiveTab('chat')}
                   />
                 </div>
               ) : (
@@ -1314,16 +1331,10 @@ export default function App() {
 
               <BottomDock
                 activeTab={activeTab}
-                onSelectTab={(tab) => {
-                  setShowSettings(false);
-                  setActiveTab(tab);
-                }}
-                host={settings.host}
-                connected={hardware.connected}
+                onSelectTab={selectTab}
               />
-            </motion.div>
+            </div>
           )}
-        </AnimatePresence>
 
         <CommandPalette
           open={paletteOpen}
@@ -1331,10 +1342,7 @@ export default function App() {
           notes={wsNotes}
           tasks={wsTasks}
           routines={wsRoutines}
-          onNavigate={(tab) => {
-            setShowSettings(false);
-            setActiveTab(tab);
-          }}
+          onNavigate={selectTab}
           onRunRoutine={(name) => {
             void apiRunRoutine(settings.agentServerUrl, settings.deviceToken, name).catch(() => {});
           }}
@@ -1357,6 +1365,15 @@ export default function App() {
           onDeleteThread={handleDeleteThread}
         />
       </div>
+      {activeTab === 'chat' && !showSettings && (
+        <TodayPanel
+          tasks={wsTasks}
+          notes={wsNotes}
+          onToggleTask={(t) => void handleWsUpdateTask(t.id, { done: !t.done })}
+          onOpenTasks={() => selectTab('tasks')}
+          onOpenNotes={() => selectTab('notebook')}
+        />
+      )}
     </div>
   );
 }

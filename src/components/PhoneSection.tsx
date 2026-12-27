@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Loader2, Smartphone } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { renderSVG } from 'uqr';
 
 interface PhoneSectionProps {
@@ -65,25 +65,21 @@ export const PhoneSection: React.FC<PhoneSectionProps> = ({ agentServerUrl, devi
 
   const link = status?.links[selected] ?? status?.links[0];
   const quietButton =
-    'rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] py-2.5 text-[13px] font-semibold text-[var(--ink-primary)] disabled:opacity-60';
+    'rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] py-2.5 text-[16px] font-medium text-[var(--ink-primary)] disabled:opacity-60';
 
   return (
-    <section className="rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-4 space-y-3 shadow-[var(--shadow-clay)]">
-      <div className="flex items-center gap-2">
-        <Smartphone className="h-4 w-4 text-[var(--accent)]" />
-        <h3 className="text-[14px] font-bold">Mochi on your phone</h3>
-      </div>
+    <div className="space-y-3">
 
       {!status?.enabled ? (
         <>
-          <p className="text-[12px] text-[var(--ink-muted)]">
+          <p className="text-[13px] text-[var(--ink-muted)]">
             Chat with this PC's Mochi from your phone while both are on the same Wi-Fi. Your PC has to be on.
           </p>
           <button
             type="button"
             disabled={busy}
             onClick={() => void act('enable')}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 text-[13px] font-semibold text-[var(--accent-ink)] disabled:opacity-60"
+            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 text-[16px] font-medium text-[var(--accent-ink)] disabled:opacity-60"
           >
             {busy && <Loader2 className="h-4 w-4 animate-spin" />}
             Turn on phone access
@@ -93,7 +89,7 @@ export const PhoneSection: React.FC<PhoneSectionProps> = ({ agentServerUrl, devi
         <>
           {link ? (
             <>
-              <p className="text-[12px] text-[var(--ink-muted)]">
+              <p className="text-[13px] text-[var(--ink-muted)]">
                 Scan this with your phone's camera. Anyone who scans it can use Mochi, so don't share it.
               </p>
               <div
@@ -103,12 +99,12 @@ export const PhoneSection: React.FC<PhoneSectionProps> = ({ agentServerUrl, devi
                 dangerouslySetInnerHTML={{ __html: renderSVG(link.url, { border: 1 }) }}
               />
               {status.links.length > 1 && (
-                <label className="block space-y-1 text-[12px] text-[var(--ink-muted)]">
+                <label className="block space-y-1 text-[13px] text-[var(--ink-muted)]">
                   <span>If your phone can't open it, try another address</span>
                   <select
                     value={selected}
                     onChange={(e) => setSelected(Number(e.target.value))}
-                    className="w-full rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] px-3 py-2 text-[13px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                    className="w-full rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] px-3 py-2 text-[14px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
                   >
                     {status.links.map((l, i) => (
                       <option key={l.url} value={i}>
@@ -118,14 +114,14 @@ export const PhoneSection: React.FC<PhoneSectionProps> = ({ agentServerUrl, devi
                   </select>
                 </label>
               )}
-              <p className="text-[12px] text-[var(--ink-muted)]">
+              <p className="text-[13px] text-[var(--ink-muted)]">
                 {link.secure
                   ? 'This address is encrypted, so you can also install Mochi from your phone’s browser menu.'
                   : 'If Windows asks, allow private networks. This link is not encrypted, so use it only on Wi-Fi you trust.'}
               </p>
             </>
           ) : (
-            <p className="text-[12px] text-[var(--ink-muted)]">
+            <p className="text-[13px] text-[var(--ink-muted)]">
               {status.error ?? "This PC isn't on a home network right now. Connect it to Wi-Fi or a cable, then open this page again."}
             </p>
           )}
@@ -139,7 +135,7 @@ export const PhoneSection: React.FC<PhoneSectionProps> = ({ agentServerUrl, devi
           </div>
         </>
       )}
-      {error && <p className="text-[12px] text-[var(--danger)]">{error}</p>}
-    </section>
+      {error && <p className="text-[13px] text-[var(--danger)]">{error}</p>}
+    </div>
   );
 };
