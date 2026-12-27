@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Check, CheckSquare, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { Plus, Trash2 } from 'lucide-react';
 import type { WorkspaceTaskItem, WorkspaceTaskPriority } from '../lib/workspaceClient';
+import { groupTasksByDay } from '../lib/dueDates';
+import { CheckBox, field, Page, PageTitle, primaryButton, quietButton, Segmented, UndoBar } from './ui';
 
 interface TasksViewProps {
   tasks: WorkspaceTaskItem[];
@@ -13,252 +15,197 @@ interface TasksViewProps {
   onUndoDelete: (task: WorkspaceTaskItem) => Promise<void>;
 }
 
-const PRIORITY_DOT: Record<WorkspaceTaskPriority, string> = {
-  high: 'bg-[var(--danger)]',
-  med: 'bg-[var(--accent)]',
-  low: 'bg-[var(--ok)]',
+type Filter = 'open' | 'done' | 'all';
+
+const PRIORITIES = [
+  { id: 'low', label: 'Low' },
+  { id: 'med', label: 'Medium' },
+  { id: 'high', label: 'High' },
+] as const;
+
+const EMPTY: Record<Filter, string> = {
+  open: 'Nothing left to do',
+  done: 'No finished tasks yet',
+  all: 'No tasks yet',
 };
 
-export const TasksView: React.FC<TasksViewProps> = ({
-  tasks,
-  onCreate,
-  onUpdate,
-  onDelete,
-  onUndoDelete,
-}) => {
-  const [filter, setFilter] = useState<'open' | 'done' | 'all'>('open');
-  const [quickTitle, setQuickTitle] = useState('');
-  const [quickPriority, setQuickPriority] = useState<WorkspaceTaskPriority>('med');
-  const [quickDue, setQuickDue] = useState('');
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editTitle, setEditTitle] = useState('');
-  const [deletedUndo, setDeletedUndo] = useState<WorkspaceTaskItem | null>(null);
+const Details: React.FC<{
+  priority: WorkspaceTaskPriority;
+  due: string;
+  onPriority: (p: WorkspaceTaskPriority) => void;
+  onDue: (d: string) => void;
+}> = ({ priority, due, onPriority, onDue }) => (
+  <div className="flex flex-wrap items-center justify-between gap-2">
+    <Segmented label="Priority" options={PRIORITIES} value={priority} onChange={onPriority} />
+    <input
+      type="date"
+      aria-label="Due date"
+      value={due}
+      onChange={(e) => onDue(e.target.value)}
+      className={`${field} h-11 !w-auto text-[15px]`}
+    />
+  </div>
+);
 
-  const visible = useMemo(() => {
-    if (filter === 'open') return tasks.filter((t) => !t.done);
-    if (filter === 'done') return tasks.filter((t) => t.done);
-    return tasks;
-  }, [tasks, filter]);
+export const TasksView: React.FC<TasksViewProps> = ({ tasks, onCreate, onUpdate, onDelete, onUndoDelete }) => {
+  const [filter, setFilter] = useState<Filter>('open');
+  const [title, setTitle] = useState('');
+  const [priority, setPriority] = useState<WorkspaceTaskPriority>('med');
+  const [due, setDue] = useState('');
+  const [editing, setEditing] = useState<{ id: string; title: string; priority: WorkspaceTaskPriority; due: string } | null>(null);
+  const [deleted, setDeleted] = useState<WorkspaceTaskItem | null>(null);
+
+  const groups = useMemo(
+    () => groupTasksByDay(tasks.filter((t) => filter === 'all' || t.done === (filter === 'done'))),
+    [tasks, filter],
+  );
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!quickTitle.trim()) return;
-    await onCreate({
-      title: quickTitle.trim(),
-      priority: quickPriority,
-      dueDate: quickDue.trim() || null,
-    });
-    setQuickTitle('');
-    setQuickDue('');
+    if (!title.trim()) return;
+    await onCreate({ title: title.trim(), priority, dueDate: due || null });
+    setTitle('');
+    setDue('');
+    setPriority('med');
   };
 
-  const handleSaveEdit = async (id: string) => {
-    if (!editTitle.trim()) return;
-    await onUpdate(id, { title: editTitle.trim() });
-    setEditingId(null);
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing?.title.trim()) return;
+    await onUpdate(editing.id, { title: editing.title.trim(), priority: editing.priority, dueDate: editing.due || null });
+    setEditing(null);
   };
 
   const handleDelete = async (task: WorkspaceTaskItem) => {
-    setDeletedUndo(task);
+    setEditing(null);
+    setDeleted(task);
     await onDelete(task);
   };
 
-  const openCount = tasks.filter((t) => !t.done).length;
-
   return (
-    <div className="flex flex-1 flex-col min-h-0 overflow-y-auto px-4 pt-4 pb-3 space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <CheckSquare className="h-4 w-4 text-[var(--accent)]" />
-          <h2 className="text-[16px] font-bold tracking-tight">Tasks</h2>
-          <span className="rounded-full bg-[var(--bg-surface-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-muted)]">
-            {openCount} open
-          </span>
-        </div>
+    <Page>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <PageTitle>Tasks</PageTitle>
+        <Segmented
+          label="Show"
+          options={[
+            { id: 'open', label: 'Open' },
+            { id: 'done', label: 'Done' },
+            { id: 'all', label: 'All' },
+          ]}
+          value={filter}
+          onChange={setFilter}
+        />
       </div>
 
-      {/* Quick-add bar */}
       <form
         onSubmit={(e) => void handleAdd(e)}
-        className="rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-2.5 space-y-2 shadow-[var(--shadow-clay)]"
+        className="mt-6 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-1.5 focus-within:border-[var(--accent)]"
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1">
           <input
             type="text"
-            placeholder="Add a task and hit Enter…"
-            value={quickTitle}
-            onChange={(e) => setQuickTitle(e.target.value)}
-            className="min-w-0 flex-1 bg-transparent px-1.5 py-1 text-[13px] outline-none placeholder:text-[var(--ink-muted)]"
+            aria-label="New task"
+            placeholder="Add a task"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="h-11 min-w-0 flex-1 bg-transparent px-2.5 text-[16px] outline-none placeholder:text-[var(--ink-muted)]"
           />
-          <button
-            type="submit"
-            className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[var(--accent)] px-3 py-1.5 text-[12px] font-semibold text-white"
-          >
-            <Plus className="h-3.5 w-3.5" /> Add
+          <button type="submit" aria-label="Add task" className={`${primaryButton} w-11 !px-0`}>
+            <Plus className="h-5 w-5" strokeWidth={1.8} />
           </button>
         </div>
-        <div className="flex items-center justify-between gap-2 px-1">
-          <div className="flex items-center gap-1">
-            {(['low', 'med', 'high'] as const).map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => setQuickPriority(p)}
-                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold capitalize ${
-                  quickPriority === p
-                    ? 'bg-[var(--bg-surface-soft)] text-[var(--ink-primary)] border border-[var(--border-soft)]'
-                    : 'text-[var(--ink-muted)]'
-                }`}
-              >
-                <span className={`h-2 w-2 rounded-full ${PRIORITY_DOT[p]}`} />
-                {p}
-              </button>
-            ))}
+        {title.trim() && (
+          <div className="pt-1.5">
+            <Details priority={priority} due={due} onPriority={setPriority} onDue={setDue} />
           </div>
-          <input
-            type="date"
-            value={quickDue}
-            onChange={(e) => setQuickDue(e.target.value)}
-            className="rounded-lg border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] px-2 py-0.5 text-[11px] text-[var(--ink-muted)] outline-none"
-          />
-        </div>
+        )}
       </form>
 
-      {/* Filter pills */}
-      <div className="flex items-center gap-1.5">
-        {(['open', 'done', 'all'] as const).map((tab) => {
-          const active = filter === tab;
-          return (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setFilter(tab)}
-              className={`rounded-full px-3 py-1 text-[11.5px] font-semibold capitalize transition-colors ${
-                active
-                  ? 'bg-[var(--accent)]/18 text-[var(--accent)] border border-[var(--accent)]/40'
-                  : 'bg-[var(--bg-surface-soft)] text-[var(--ink-muted)] border border-transparent hover:text-[var(--ink-primary)]'
-              }`}
-            >
-              {tab}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Undo toast */}
-      {deletedUndo && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface)] px-3 py-2 text-[12px]">
-          <span className="truncate text-[var(--ink-muted)]">Deleted “{deletedUndo.title}”</span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                const t = deletedUndo;
-                setDeletedUndo(null);
-                void onUndoDelete(t);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)]/15 px-2 py-1 text-[11px] font-semibold text-[var(--accent)]"
-            >
-              <RotateCcw className="h-3 w-3" /> Undo
-            </button>
-            <button
-              type="button"
-              onClick={() => setDeletedUndo(null)}
-              className="p-0.5 text-[var(--ink-muted)]"
-              aria-label="Dismiss"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+      {deleted && (
+        <div className="mt-4">
+          <UndoBar
+            title={deleted.title}
+            onUndo={() => {
+              void onUndoDelete(deleted);
+              setDeleted(null);
+            }}
+            onDismiss={() => setDeleted(null)}
+          />
         </div>
       )}
 
-      {/* List */}
-      {visible.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[var(--border-soft)] px-4 py-8 text-center text-[12.5px] text-[var(--ink-muted)]">
-          No {filter} tasks.
-        </div>
-      ) : (
-        <div className="space-y-1.5">
-          {visible.map((task) => {
-            const isEditing = editingId === task.id;
-            return (
-              <div
-                key={task.id}
-                className="flex items-center gap-2.5 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] px-3 py-2.5 shadow-sm"
-              >
-                <button
-                  type="button"
-                  onClick={() => void onUpdate(task.id, { done: !task.done })}
-                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                    task.done
-                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                      : 'border-[var(--border-soft)] bg-[var(--bg-surface-soft)]'
-                  }`}
-                  aria-label={task.done ? 'Mark undone' : 'Mark done'}
-                >
-                  {task.done && <Check className="h-3.5 w-3.5" />}
-                </button>
+      {groups.length === 0 && <p className="mt-12 text-center text-[16px] text-[var(--ink-muted)]">{EMPTY[filter]}</p>}
 
-                <span className={`h-2 w-2 shrink-0 rounded-full ${PRIORITY_DOT[task.priority]}`} />
-
-                {isEditing ? (
-                  <form
-                    className="flex flex-1 items-center gap-1.5"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void handleSaveEdit(task.id);
-                    }}
-                  >
+      {groups.map((group) => (
+        <section key={group.key} className="mt-6">
+          <h2 className="flex justify-between pb-2 text-[14px] font-medium leading-5 text-[var(--ink-muted)]">
+            <span className={group.key === 'overdue' ? 'text-[var(--danger)]' : ''}>{group.title}</span>
+            <span className="font-normal">{group.date}</span>
+          </h2>
+          <ul>
+            {group.tasks.map((task) => (
+              <li key={task.id} className="border-t border-[var(--border-soft)]">
+                {editing?.id === task.id ? (
+                  <form onSubmit={(e) => void handleSave(e)} className="space-y-2 py-3">
                     <input
                       type="text"
-                      value={editTitle}
-                      onChange={(e) => setEditTitle(e.target.value)}
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--accent)] bg-[var(--bg-surface-soft)] px-2 py-0.5 text-[13px] outline-none"
+                      aria-label="Task"
+                      value={editing.title}
+                      onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                      className={field}
                       autoFocus
                     />
-                    <button
-                      type="submit"
-                      className="rounded-lg bg-[var(--accent)] px-2 py-0.5 text-[11px] font-semibold text-white"
-                    >
-                      Save
-                    </button>
+                    <Details
+                      priority={editing.priority}
+                      due={editing.due}
+                      onPriority={(p) => setEditing({ ...editing, priority: p })}
+                      onDue={(d) => setEditing({ ...editing, due: d })}
+                    />
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => void handleDelete(task)} className={`${quietButton} mr-auto hover:!text-[var(--danger)]`}>
+                        <Trash2 className="h-4 w-4" strokeWidth={1.6} /> Delete
+                      </button>
+                      <button type="button" onClick={() => setEditing(null)} className={quietButton}>
+                        Cancel
+                      </button>
+                      <button type="submit" className={primaryButton}>
+                        Save
+                      </button>
+                    </div>
                   </form>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingId(task.id);
-                      setEditTitle(task.title);
-                    }}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <p
-                      className={`truncate text-[13px] font-medium ${
-                        task.done ? 'line-through text-[var(--ink-muted)]' : 'text-[var(--ink-primary)]'
-                      }`}
+                  <div className="flex items-center">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={task.done}
+                      aria-label={task.title}
+                      onClick={() => void onUpdate(task.id, { done: !task.done })}
+                      className="-ml-[11px] grid h-[52px] w-11 shrink-0 place-items-center"
                     >
-                      {task.title}
-                    </p>
-                    {task.dueDate && (
-                      <p className="text-[10.5px] text-[var(--ink-muted)]">Due {task.dueDate}</p>
-                    )}
-                  </button>
+                      <CheckBox checked={task.done} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditing({ id: task.id, title: task.title, priority: task.priority, due: task.dueDate?.slice(0, 10) ?? '' })
+                      }
+                      aria-label={`Edit ${task.title}`}
+                      className="flex min-h-[52px] min-w-0 flex-1 items-center gap-3 py-3 pl-1 text-left text-[16px] leading-6"
+                    >
+                      <span className={`min-w-0 flex-1 break-words ${task.done ? 'text-[var(--ink-muted)]' : ''}`}>{task.title}</span>
+                      {task.priority === 'high' && !task.done && (
+                        <span className="shrink-0 text-[14px] text-[var(--accent-text)]">High</span>
+                      )}
+                    </button>
+                  </div>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => void handleDelete(task)}
-                  className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                  title="Delete"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </Page>
   );
 };

@@ -8,11 +8,11 @@ import {
   ListTodo,
   Loader2,
   MapPin,
-  ShieldAlert,
-  Sparkles,
   Star,
+  X,
 } from 'lucide-react';
 import type { Card } from '../lib/cardProtocol';
+import { CheckBox } from './ui';
 
 export interface NotebookEntry {
   id: string;
@@ -99,14 +99,14 @@ const SaveNotebookButton: React.FC<{
     <button
       type="button"
       onClick={handleClick}
-      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition active:scale-95 ${
+      className={`inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3 text-[15px] transition-colors ${
         saved
           ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
-          : 'bg-[var(--bg-surface-soft)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+          : 'text-[var(--ink-muted)] hover:bg-[var(--bg-surface-soft)] hover:text-[var(--ink-primary)]'
       }`}
     >
-      {saved ? <Check className="h-3 w-3" strokeWidth={2.4} /> : <Bookmark className="h-3 w-3" />}
-      <span>{saved ? 'Saved' : 'Save to Notebook'}</span>
+      {saved ? <Check className="h-3 w-3" strokeWidth={2.4} /> : <Bookmark className="h-4 w-4" strokeWidth={1.6} />}
+      <span>{saved ? 'Saved' : 'Save to notes'}</span>
     </button>
   );
 };
@@ -132,36 +132,28 @@ const ChecklistCardRenderer: React.FC<{
   };
 
   return (
-    <div className="mochi-clay w-full rounded-[22px] p-4">
+    <div className="mochi-clay w-full rounded-2xl p-4">
       <div className="flex items-start justify-between gap-2">
-        <h3 className="text-[14px] font-semibold text-[var(--ink-primary)] leading-snug">
+        <h3 className="text-[16px] font-medium text-[var(--ink-primary)] leading-snug">
           {card.title}
         </h3>
-        <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent)]">
+        <span className="shrink-0 text-[14px] tabular-nums text-[var(--ink-muted)]">
           {items.filter((i) => i.done).length}/{items.length}
         </span>
       </div>
 
-      <div className="mt-2.5 space-y-1.5">
+      <div className="mt-1 divide-y divide-[var(--border-soft)]">
         {items.map((item, idx) => (
           <button
             key={`${item.text}-${idx}`}
             type="button"
             onClick={() => toggleItem(idx)}
-            className="flex w-full items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition hover:bg-[var(--bg-surface-soft)]"
+            className="flex w-full items-center min-h-11 gap-3 text-left"
           >
+            <CheckBox checked={item.done} />
             <span
-              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition ${
-                item.done
-                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
-                  : 'border-[var(--border-soft)] bg-[var(--bg-surface)]'
-              }`}
-            >
-              {item.done && <Check className="h-3 w-3" strokeWidth={2.6} />}
-            </span>
-            <span
-              className={`text-[13px] leading-snug ${
-                item.done ? 'line-through text-[var(--ink-muted)]' : 'text-[var(--ink-primary)]'
+              className={`text-[15px] leading-snug ${
+                item.done ? 'text-[var(--ink-muted)]' : 'text-[var(--ink-primary)]'
               }`}
             >
               {item.text}
@@ -175,14 +167,14 @@ const ChecklistCardRenderer: React.FC<{
           <button
             type="button"
             onClick={handleSaveTasks}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11.5px] font-medium transition active:scale-95 ${
+            className={`inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3 text-[15px] font-medium transition-colors ${
               savedTasks
                 ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
-                : 'bg-[var(--accent)] text-[var(--accent-ink)] shadow-[var(--shadow-clay-sm)] hover:opacity-95'
+                : 'bg-[var(--accent)] text-[var(--accent-ink)] hover:opacity-95'
             }`}
           >
             {savedTasks ? <Check className="h-3.5 w-3.5" /> : <ListTodo className="h-3.5 w-3.5" />}
-            <span>{savedTasks ? 'Saved to Tasks' : 'Save to Tasks'}</span>
+            <span>{savedTasks ? 'Saved to tasks' : 'Save to tasks'}</span>
           </button>
         )}
         <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
@@ -194,8 +186,7 @@ const ChecklistCardRenderer: React.FC<{
 const ApprovalCardRenderer: React.FC<{
   card: Extract<Card, { type: 'approval' }>;
   onApprovalDecision?: (id: string, approved: boolean, action: string) => void;
-  onSaveToNotebook?: (entry: NotebookEntry) => void;
-}> = ({ card, onApprovalDecision, onSaveToNotebook }) => {
+}> = ({ card, onApprovalDecision }) => {
   const [decision, setDecision] = useState<'approved' | 'declined' | null>(null);
 
   const handleDecision = (approved: boolean) => {
@@ -204,71 +195,47 @@ const ApprovalCardRenderer: React.FC<{
     onApprovalDecision?.(card.id, approved, card.action);
   };
 
+  if (decision) {
+    return (
+      <p className="flex items-center gap-2 text-[15px] text-[var(--ink-muted)]">
+        {decision === 'approved' ? (
+          <Check className="h-[18px] w-[18px] shrink-0 text-[var(--ok)]" strokeWidth={2} />
+        ) : (
+          <X className="h-[18px] w-[18px] shrink-0" strokeWidth={1.8} />
+        )}
+        <span className="min-w-0 break-words">
+          {decision === 'approved' ? 'You said yes: ' : 'Not now: '}
+          {card.action}
+        </span>
+      </p>
+    );
+  }
+
+  // Cream is kept for this card alone, so it always means Mochi needs an answer.
   return (
-    <div
-      className={`w-full rounded-[18px] bg-[var(--bg-surface-soft)] p-4 shadow-[0_8px_24px_rgba(0,0,0,0.32)] border transition-colors ${
-        decision === 'approved'
-          ? 'border-[var(--ok)]/50'
-          : 'border-[var(--border-soft)]'
-      }`}
+    <section
+      aria-label="Mochi needs your answer"
+      className="w-full rounded-2xl bg-[var(--mochi-paper)] p-5 text-[var(--mochi-ink)] shadow-[var(--shadow-pop)]"
     >
-      <div
-        className={`flex items-center gap-2 text-[12px] font-bold uppercase tracking-[0.08em] ${
-          decision === 'approved' ? 'text-[var(--ok)]' : 'text-[var(--accent)]'
-        }`}
-      >
-        <ShieldAlert className="h-4 w-4 shrink-0" />
-        <span>{decision === 'approved' ? 'Approved' : 'Before I go ahead'}</span>
+      <h3 className="break-words font-display text-[22px] font-medium leading-7">{card.action}</h3>
+      <p className="mt-2 whitespace-pre-wrap break-words text-[16px] leading-6">{card.detail}</p>
+      <div className="mt-5 flex gap-2">
+        <button
+          type="button"
+          onClick={() => handleDecision(true)}
+          className="min-h-12 flex-1 rounded-[10px] bg-[var(--mochi-ink)] px-3 text-[16px] font-medium text-[var(--mochi-paper)] transition-opacity hover:opacity-90"
+        >
+          Yes, go ahead
+        </button>
+        <button
+          type="button"
+          onClick={() => handleDecision(false)}
+          className="min-h-12 flex-1 rounded-[10px] border border-current px-3 text-[16px] font-medium transition-colors hover:bg-black/5"
+        >
+          Not now
+        </button>
       </div>
-
-      <h3 className="mt-2 text-[14.5px] font-semibold text-[var(--ink-primary)] leading-snug">
-        {card.action}
-      </h3>
-
-      {/* What happens box */}
-      <div className="mt-2.5 rounded-[10px] bg-black/30 border border-[var(--border-soft)] px-3 py-2 text-[13px] leading-snug text-[var(--ink-muted)]">
-        <span className="font-bold text-[var(--accent)]">What happens: </span>
-        <span>{card.detail}</span>
-      </div>
-
-      {decision ? (
-        <div className="mt-3.5 flex items-center justify-between gap-2">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-semibold ${
-              decision === 'approved'
-                ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
-                : 'bg-[var(--bg-surface)] text-[var(--ink-muted)]'
-            }`}
-          >
-            <Check className="h-3.5 w-3.5" />
-            {decision === 'approved' ? 'Approved — carrying this out' : 'Not now'}
-          </span>
-          <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
-        </div>
-      ) : (
-        <div className="mt-3.5 space-y-2.5">
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => handleDecision(true)}
-              className="flex-1 min-h-[44px] rounded-[13px] bg-[var(--accent)] px-4 py-2 text-[14px] font-bold text-[var(--accent-ink)] shadow-[var(--shadow-clay-sm)] transition hover:brightness-105 active:scale-[0.97]"
-            >
-              Yes, go ahead
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDecision(false)}
-              className="flex-1 min-h-[44px] rounded-[13px] bg-transparent border border-[var(--border-soft)] px-4 py-2 text-[14px] font-bold text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] hover:bg-[var(--bg-surface)] active:scale-[0.97]"
-            >
-              Not now
-            </button>
-          </div>
-          <div className="flex justify-end">
-            <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
-          </div>
-        </div>
-      )}
-    </div>
+    </section>
   );
 };
 
@@ -286,9 +253,9 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
         switch (card.type) {
           case 'timeline':
             return (
-              <div key={`timeline-${index}`} className="mochi-clay w-full rounded-[22px] p-4">
+              <div key={`timeline-${index}`} className="mochi-clay w-full rounded-2xl p-4">
                 <div className="flex items-center justify-between gap-2 mb-3">
-                  <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                  <h3 className="text-[16px] font-medium text-[var(--ink-primary)]">
                     {card.title}
                   </h3>
                   <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
@@ -298,18 +265,18 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
                     <li key={`${stop.label}-${sIdx}`} className="relative">
                       <span className="absolute -left-[15px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--bg-surface)] bg-[var(--accent)] shadow-sm" />
                       <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                        <span className="text-[15px] font-medium text-[var(--ink-primary)]">
                           {stop.label}
                         </span>
                         {stop.time && (
-                          <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                          <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface-soft)] px-2 py-0.5 text-[13px] font-medium text-[var(--ink-muted)]">
                             <Clock className="h-2.5 w-2.5" />
                             {stop.time}
                           </span>
                         )}
                       </div>
                       {stop.note && (
-                        <p className="mt-0.5 text-[12px] leading-snug text-[var(--ink-muted)]">
+                        <p className="mt-0.5 text-[13px] leading-snug text-[var(--ink-muted)]">
                           {stop.note}
                         </p>
                       )}
@@ -321,9 +288,9 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
 
           case 'places':
             return (
-              <div key={`places-${index}`} className="mochi-clay w-full rounded-[22px] p-4">
+              <div key={`places-${index}`} className="mochi-clay w-full rounded-2xl p-4">
                 <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                  <h3 className="text-[16px] font-medium text-[var(--ink-primary)]">
                     {card.title || 'Recommended Places'}
                   </h3>
                   <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
@@ -337,24 +304,24 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <MapPin className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                          <span className="truncate text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                          <span className="truncate text-[15px] font-medium text-[var(--ink-primary)]">
                             {place.name}
                           </span>
                         </div>
                         {place.rating && (
-                          <span className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
+                          <span className="shrink-0 inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[13px] font-medium text-[var(--accent)]">
                             <Star className="h-2.5 w-2.5 fill-current" />
                             {place.rating}
                           </span>
                         )}
                       </div>
                       {(place.hours || place.distance) && (
-                        <p className="mt-1 text-[11.5px] text-[var(--ink-muted)]">
+                        <p className="mt-1 text-[13px] text-[var(--ink-muted)]">
                           {[place.hours, place.distance].filter(Boolean).join(' • ')}
                         </p>
                       )}
                       {place.note && (
-                        <p className="mt-1 text-[12.5px] leading-snug text-[var(--ink-muted)]">
+                        <p className="mt-1 text-[14px] leading-snug text-[var(--ink-muted)]">
                           {place.note}
                         </p>
                       )}
@@ -376,14 +343,14 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
 
           case 'summary':
             return (
-              <div key={`summary-${index}`} className="mochi-clay w-full rounded-[22px] p-4">
+              <div key={`summary-${index}`} className="mochi-clay w-full rounded-2xl p-4">
                 <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                  <h3 className="text-[16px] font-medium text-[var(--ink-primary)]">
                     {card.title}
                   </h3>
                   <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
                 </div>
-                <dl className="divide-y divide-[var(--border-soft)] text-[13px]">
+                <dl className="divide-y divide-[var(--border-soft)] text-[14px]">
                   {card.rows.map((row, rIdx) => (
                     <div
                       key={`${row.label}-${rIdx}`}
@@ -401,22 +368,22 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
 
           case 'comparison':
             return (
-              <div key={`comparison-${index}`} className="mochi-clay w-full rounded-[22px] p-4">
+              <div key={`comparison-${index}`} className="mochi-clay w-full rounded-2xl p-4">
                 <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                  <h3 className="text-[16px] font-medium text-[var(--ink-primary)]">
                     {card.title}
                   </h3>
                   <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
                 </div>
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left text-[12px]">
+                  <table className="w-full text-left text-[13px]">
                     <thead>
                       <tr className="border-b border-[var(--border-soft)] text-[var(--ink-muted)]">
                         <th className="py-1.5 pr-2 font-medium" />
                         {card.columns.map((col, cIdx) => (
                           <th
                             key={`${col}-${cIdx}`}
-                            className="py-1.5 px-2 font-semibold text-[var(--ink-primary)]"
+                            className="py-1.5 px-2 font-medium text-[var(--ink-primary)]"
                           >
                             {col}
                           </th>
@@ -444,14 +411,14 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
 
           case 'image':
             return (
-              <div key={`image-${index}`} className="mochi-clay w-full overflow-hidden rounded-[22px]">
+              <div key={`image-${index}`} className="mochi-clay w-full overflow-hidden rounded-2xl">
                 <img
                   src={card.url}
                   alt={card.prompt}
                   className="aspect-square w-full object-cover bg-[var(--bg-surface-soft)]"
                 />
                 <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-                  <p className="text-[12.5px] text-[var(--ink-muted)] line-clamp-2">
+                  <p className="text-[14px] text-[var(--ink-muted)] line-clamp-2">
                     {card.prompt}
                   </p>
                   <SaveNotebookButton card={card} onSaveToNotebook={onSaveToNotebook} />
@@ -465,7 +432,6 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
                 key={`approval-${card.id}-${index}`}
                 card={card}
                 onApprovalDecision={onApprovalDecision}
-                onSaveToNotebook={onSaveToNotebook}
               />
             );
 
@@ -473,12 +439,11 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
             return (
               <div
                 key={`progress-${card.id}-${index}`}
-                className="mochi-clay w-full rounded-[22px] p-4"
+                className="mochi-clay w-full rounded-2xl p-4"
               >
                 <div className="flex items-center justify-between gap-2 mb-2.5">
                   <div className="flex items-center gap-1.5">
-                    <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" />
-                    <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                    <h3 className="text-[16px] font-medium text-[var(--ink-primary)]">
                       {card.title}
                     </h3>
                   </div>
@@ -488,7 +453,7 @@ export const LiveCards: React.FC<LiveCardsProps> = ({
                   {card.steps.map((step, sIdx) => (
                     <div
                       key={`${step.text}-${sIdx}`}
-                      className="flex items-center gap-2.5 text-[13px]"
+                      className="flex items-center gap-2.5 text-[14px]"
                     >
                       {step.status === 'done' ? (
                         <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--ok)]" />

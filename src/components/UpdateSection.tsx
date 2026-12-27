@@ -87,25 +87,21 @@ export const UpdateSection: React.FC<UpdateSectionProps> = ({ agentServerUrl, de
   const busy = phase === 'checking' || phase === 'updating';
 
   return (
-    <section className="rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] p-4 space-y-3 shadow-[var(--shadow-clay)]">
+    <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Download className="h-4 w-4 text-[var(--accent)]" />
-          <h3 className="text-[14px] font-bold">Updates</h3>
-        </div>
         {status?.current && (
-          <span className="text-[11px] text-[var(--ink-muted)]">
+          <span className="text-[13px] text-[var(--ink-muted)]">
             {status.current.sha} · {formatDate(status.current.date)}
           </span>
         )}
       </div>
 
-      <div aria-live="polite" className="space-y-2 text-[12px] text-[var(--ink-muted)]">
+      <div aria-live="polite" className="space-y-2 text-[13px] text-[var(--ink-muted)]">
         {phase === 'updating' ? (
           <p>Updating. Mochi closes, installs the new version and opens again by itself. This can take a few minutes.</p>
         ) : updateReady && status ? (
           <>
-            <p className="font-semibold text-[var(--ink-primary)]">
+            <p className="font-medium text-[var(--ink-primary)]">
               {status.behind === 1 ? '1 new change' : `${status.behind} new changes`}
             </p>
             <ul className="max-h-[140px] list-disc space-y-1 overflow-y-auto pl-4">
@@ -131,11 +127,11 @@ export const UpdateSection: React.FC<UpdateSectionProps> = ({ agentServerUrl, de
         type="button"
         disabled={busy}
         onClick={() => void (updateReady ? handleUpdate() : handleCheck())}
-        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 text-[13px] font-semibold text-[var(--accent-ink)] transition-opacity disabled:opacity-60"
+        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-2.5 text-[16px] font-medium text-[var(--accent-ink)] transition-opacity disabled:opacity-60"
       >
         {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : updateReady ? <Download className="h-4 w-4" /> : <RefreshCw className="h-4 w-4" />}
         {phase === 'checking' ? 'Checking…' : phase === 'updating' ? 'Updating…' : updateReady ? 'Update and restart' : 'Check for updates'}
       </button>
-    </section>
+    </div>
   );
 };

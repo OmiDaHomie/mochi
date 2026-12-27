@@ -93,7 +93,7 @@ export async function savePersistedList<T>(key: string, list: T[]): Promise<void
 
 export const CLEAN_INITIAL_THREAD: ChatThread = {
   id: 'thread-welcome',
-  title: 'New Chat',
+  title: 'New chat',
   updatedAt: Date.now(),
   messages: [
     {

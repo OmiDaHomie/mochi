@@ -12,110 +12,100 @@ export type MascotState =
   | 'offline'
   | 'sleeping';
 
-interface MuseAvatarProps {
-  size?: number;
-  className?: string;
-  state?: MascotState;
-}
+/** The sheets come from scripts/mascot.py: 48 frames across, one mood per row, 36x42 art pixels each. */
+const CELL_W = 36;
+const CELL_H = 42;
+const FRAMES = 48;
+const ROWS = 8;
+/** The character sits inside its cell with room above for jumps and sound waves. */
+const BODY = { x: 5, y: 11, w: 26, h: 29 };
 
-const STATE_IMAGE: Record<MascotState, string> = {
-  idle: '/mochi-mascot.webp',
-  offline: '/mochi-mascot.webp',
-  sleeping: '/mochi-mascot.webp',
-  thinking: '/mochi-typing.webp',
-  typing: '/mochi-typing.webp',
-  launching: '/mochi-launching.webp',
-  happy: '/mochi-happy.webp',
-  listening: '/mochi-listening.webp',
-  approval: '/mochi-listening.webp',
+/** `still` is the frame shown when motion is off, and after a mood that plays once. */
+const MOOD: Record<MascotState, { row: number; still: number; label: string }> = {
+  idle: { row: 0, still: 0, label: 'ready' },
+  listening: { row: 1, still: 10, label: 'listening' },
+  thinking: { row: 2, still: 10, label: 'thinking' },
+  typing: { row: 2, still: 10, label: 'thinking' },
+  launching: { row: 3, still: 0, label: 'working' },
+  approval: { row: 4, still: 0, label: 'needs your answer' },
+  happy: { row: 5, still: 40, label: 'done' },
+  sleeping: { row: 6, still: 10, label: 'stopped' },
+  offline: { row: 7, still: 0, label: 'offline' },
 };
 
-const FLAVOUR_SPRITE: Record<string, string> = {
-  kinako: '/mochi-kinako.webp',
-  pistachio: '/mochi-pistachio.webp',
-  chocolate: '/mochi-chocolate.webp',
-  'creme-brulee': '/mochi-creme-brulee.webp',
-  midnight: '/mochi-midnight.webp',
-  strawberry: '/mochi-strawberry.webp',
-  matcha: '/mochi-matcha.webp',
-  taro: '/mochi-taro.webp',
-  sesame: '/mochi-sesame.webp',
-};
-
-const STATE_MOTION: Record<MascotState, string> = {
-  idle: '',
-  thinking: '',
-  typing: '',
-  launching: '',
-  happy: '',
-  listening: '',
-  approval: '',
-  offline: 'opacity-65 grayscale-[35%]',
-  sleeping: 'opacity-75 brightness-90',
-};
+const FLAVOURS = new Set([
+  'kinako',
+  'pistachio',
+  'chocolate',
+  'creme-brulee',
+  'midnight',
+  'strawberry',
+  'matcha',
+  'taro',
+  'sesame',
+]);
 
 function readActiveFlavour(): string {
   if (typeof document === 'undefined') return 'kinako';
   return document.documentElement.dataset.flavour || 'kinako';
 }
 
+interface MuseAvatarProps {
+  /** Screen pixels per art pixel. The character is 26x29 art pixels. */
+  scale?: number;
+  className?: string;
+  state?: MascotState;
+  /** Defaults to the flavour the app is using. */
+  flavour?: string;
+  animated?: boolean;
+}
+
 export const MuseAvatar: React.FC<MuseAvatarProps> = ({
-  size = 44,
+  scale = 1,
   className = '',
   state = 'idle',
+  flavour,
+  animated = true,
 }) => {
-  const [flavour, setFlavour] = useState<string>(readActiveFlavour);
+  const [active, setActive] = useState<string>(readActiveFlavour);
 
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
-    const target = document.documentElement;
-    const obs = new MutationObserver(() => {
-      setFlavour(readActiveFlavour());
-    });
-    obs.observe(target, { attributes: true, attributeFilter: ['data-flavour'] });
+    if (flavour || typeof MutationObserver === 'undefined') return;
+    const obs = new MutationObserver(() => setActive(readActiveFlavour()));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-flavour'] });
     return () => obs.disconnect();
-  }, []);
+  }, [flavour]);
 
-  const ringStyle =
-    state === 'approval'
-      ? 'ring-2 ring-[var(--accent)] ring-offset-2 ring-offset-[var(--bg-canvas)]'
-      : state === 'listening'
-        ? 'ring-2 ring-[var(--accent)]/75 shadow-[0_0_26px_rgba(217,131,92,0.4)]'
-        : state === 'launching'
-          ? 'ring-2 ring-[var(--accent)]/85 shadow-[0_0_28px_rgba(217,131,92,0.45)]'
-          : state === 'happy'
-            ? 'ring-2 ring-[var(--ok)]/75 shadow-[0_0_24px_rgba(163,168,107,0.35)]'
-            : '';
-
-  const imgSrc = FLAVOUR_SPRITE[flavour] ?? STATE_IMAGE[state];
+  const wanted = flavour ?? active;
+  const sheet = FLAVOURS.has(wanted) ? wanted : 'kinako';
+  const mood = MOOD[state];
+  const motion = !animated ? '' : state === 'happy' ? 'mochi-sprite-once' : 'mochi-sprite-loop';
 
   return (
-    <div
-      className={`relative inline-flex shrink-0 items-center justify-center rounded-full border-2 border-[var(--border-soft)] bg-[var(--bg-surface)] overflow-hidden transition-all duration-300 ${ringStyle} ${STATE_MOTION[state]} ${className}`}
-      style={{
-        width: size,
-        height: size,
-        boxShadow: '0 8px 24px rgba(0,0,0,0.45), inset 0 0 0 3px rgba(241,231,212,0.05)',
-      }}
-      aria-label={`${BRAND.name} (${state})`}
+    <span
       role="img"
+      aria-label={`${BRAND.name}, ${mood.label}`}
+      className={`pointer-events-none relative inline-block shrink-0 ${className}`}
+      style={{ width: BODY.w * scale, height: BODY.h * scale }}
     >
-      <img
-        src={imgSrc}
-        alt={BRAND.name}
-        className="h-full w-full object-cover select-none transition-opacity duration-200"
-        draggable={false}
+      <span
+        key={`${sheet}-${mood.row}`}
+        aria-hidden="true"
+        className={`mochi-sprite ${motion}`}
+        style={
+          {
+            left: -BODY.x * scale,
+            top: -BODY.y * scale,
+            width: CELL_W * scale,
+            height: CELL_H * scale,
+            backgroundImage: `url(/mochi-${sheet}-sheet.webp)`,
+            backgroundSize: `${CELL_W * FRAMES * scale}px ${CELL_H * ROWS * scale}px`,
+            backgroundPositionX: -mood.still * CELL_W * scale,
+            backgroundPositionY: -mood.row * CELL_H * scale,
+            '--sheet-w': `${-CELL_W * FRAMES * scale}px`,
+          } as React.CSSProperties
+        }
       />
-      {state === 'sleeping' && (
-        <span
-          className="pointer-events-none absolute right-1 top-0.5 font-display text-[11px] font-semibold text-[var(--accent)] mochi-anim-z"
-          aria-hidden="true"
-        >
-          z
-        </span>
-      )}
-    </div>
+    </span>
   );
 };
-
-export { MuseAvatar as BrandAvatar };

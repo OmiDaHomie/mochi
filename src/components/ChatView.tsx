@@ -1,28 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Settings,
-  Plus,
-  Radio,
   ArrowUp,
-  Square,
-  X,
-  Image as ImageIcon,
+  AudioLines,
   Calendar,
-  FolderOpen,
   Cpu,
-  Sparkles,
-  ShieldAlert,
+  FolderOpen,
+  Image as ImageIcon,
+  Menu,
   Play,
+  Plus,
+  Square,
   Volume2,
   VolumeX,
+  Wand2,
+  X,
 } from 'lucide-react';
 import type { AppSettings, ChatMessage, HardwareStats, QuickAction } from '../types';
 import { BRAND } from '../brand';
 import { MuseAvatar, type MascotState } from './MuseAvatar';
 import { GeneratedImageCard, JapanAlbumCard, KyotoMapCard } from './RichCards';
 import { LiveCards, type NotebookEntry } from './LiveCards';
+import { HomeStart } from './HomeStart';
+import { iconButton } from './ui';
+import type { WorkspaceTaskItem } from '../lib/workspaceClient';
 
 interface ChatViewProps {
+  threadTitle: string;
+  dueTasks: WorkspaceTaskItem[];
+  isLive: boolean;
+  onLiveChange: (live: boolean) => void;
   messages: ChatMessage[];
   settings: AppSettings;
   hardware: HardwareStats;
@@ -34,7 +40,6 @@ interface ChatViewProps {
   ttsEnabled: boolean;
   lastResponseMs: number | null;
   onOpenSidebar: () => void;
-  onOpenSettings: () => void;
   onToggleKillSwitch: () => void;
   onToggleTts: () => void;
   onSendMessage: (text: string, images?: string[], forceImagine?: boolean) => void;
@@ -70,7 +75,26 @@ function renderChipIcon(icon: string, action: QuickAction['action']): React.Reac
   return <span aria-hidden="true">{icon}</span>;
 }
 
+const sendButton =
+  'grid h-11 w-11 shrink-0 place-items-center rounded-[10px] bg-[var(--accent)] text-[var(--accent-ink)] transition-opacity hover:opacity-90 disabled:opacity-60';
+
+const STATUS: Record<MascotState, string> = {
+  idle: 'Ready',
+  happy: 'Ready',
+  thinking: 'Thinking',
+  typing: 'Thinking',
+  launching: 'Working on your PC',
+  listening: 'Listening',
+  approval: 'Needs your answer',
+  sleeping: 'Stopped',
+  offline: 'Home PC offline',
+};
+
 export const ChatView: React.FC<ChatViewProps> = ({
+  threadTitle,
+  dueTasks,
+  isLive,
+  onLiveChange,
   messages,
   settings,
   hardware,
@@ -82,7 +106,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   ttsEnabled,
   lastResponseMs,
   onOpenSidebar,
-  onOpenSettings,
   onToggleKillSwitch,
   onToggleTts,
   onSendMessage,
@@ -95,11 +118,13 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [input, setInput] = useState('');
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [imagineMode, setImagineMode] = useState(false);
-  const [isLive, setIsLive] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [liveBusy, setLiveBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const addRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -173,7 +198,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 active?: boolean;
               };
               if (ev.kind === 'live_mode' && typeof ev.active === 'boolean') {
-                setIsLive(ev.active);
+                onLiveChange(ev.active);
               }
             } catch {
               // Ignore malformed SSE frame
@@ -204,7 +229,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         if (!res.ok) return;
         const cfg = (await res.json().catch(() => null)) as { active?: boolean } | null;
         if (!cancelled && cfg && typeof cfg.active === 'boolean') {
-          setIsLive(cfg.active);
+          onLiveChange(cfg.active);
         }
       } catch {
         // Offline / transient
@@ -222,7 +247,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       activeCtrl?.abort();
     };
-  }, [settings.useAgentServer, settings.agentServerUrl, settings.deviceToken]);
+  }, [settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, onLiveChange]);
 
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -239,7 +264,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const handleAttachClick = () => {
     if (!settings.visionEnabled) {
-      showToast('Tip: Enable Vision Models in Settings for multimodal image input.');
+      showToast('To talk about photos, turn on vision in Settings, under Model');
     }
     fileInputRef.current?.click();
   };
@@ -289,9 +314,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       }
 
       const activeNow = Boolean(data.active);
-      setIsLive(activeNow);
+      onLiveChange(activeNow);
       showToast(
-        activeNow ? 'Mochi Live active — use the top bar or Alt+Space' : 'Mochi Live paused',
+        activeNow ? 'Mochi is listening. Use the top bar or Alt+Space' : 'Mochi stopped listening',
         3600
       );
     } catch (err) {
@@ -302,129 +327,90 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!addOpen) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !addRef.current?.contains(e.target as Node)) setAddOpen(false);
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [addOpen]);
+
   const canSend = input.trim().length > 0 || attachedImages.length > 0;
-  const effectiveMascotState: MascotState = isLive ? 'listening' : mascotState;
-  const isKinako = !settings.flavour || settings.flavour === 'kinako';
+  const mood: MascotState = isLive ? 'listening' : mascotState;
+  const isNewChat = !messages.some((m) => m.role === 'user');
+  const busy = isStreaming || isGeneratingImage || isLive || mascotState === 'approval';
+  const status = STATUS[mood];
 
   return (
-    <div className="relative flex flex-1 flex-col min-h-0 bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      {/* Lamp-lit Companion Header */}
-      <div className="sticky top-0 z-20 px-3 pt-3 pb-1.5 bg-[var(--bg-canvas)]/92 backdrop-blur-md">
-        <header
-          className="relative overflow-hidden rounded-[28px] border border-[var(--border-soft)] px-4 pt-3.5 pb-4 text-center shadow-[var(--shadow-clay-sm)]"
-          style={{
-            background: isKinako
-              ? 'radial-gradient(120% 130% at 50% -20%, #241b14 0%, #1a1512 60%)'
-              : 'var(--bg-surface)',
-          }}
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <header className="flex shrink-0 items-center gap-1 border-b border-[var(--border-soft)] px-2 pb-2 pt-[max(8px,env(safe-area-inset-top))] pc:px-6 pc:py-3">
+        <button type="button" onClick={onOpenSidebar} aria-label="Open chats" className={`${iconButton} pc:hidden`}>
+          <Menu className="h-5 w-5" strokeWidth={1.6} />
+        </button>
+        {!isNewChat && <MuseAvatar scale={1.5} state={mood} className="mr-2 -translate-y-[3px] pc:hidden" />}
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[16px] font-medium leading-5">
+            <span className="pc:hidden">{BRAND.name}</span>
+            <span className="hidden pc:inline">{isNewChat ? 'New chat' : threadTitle}</span>
+          </p>
+          <p role="status" className="truncate text-[14px] leading-[18px] text-[var(--ink-muted)]">
+            {status}
+            {settings.showDebugStats && `, ${settings.model}`}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onToggleTts}
+          aria-label="Speak replies"
+          aria-pressed={ttsEnabled}
+          title={ttsEnabled ? 'Replies are spoken' : 'Replies are silent'}
+          className={`${iconButton} ${ttsEnabled ? '!text-[var(--accent)]' : ''}`}
         >
-          {/* Warm terracotta lamp glow behind mascot */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute left-1/2 -top-8 h-[170px] w-[170px] -translate-x-1/2 rounded-full"
-            style={{
-              background: isKinako
-                ? 'radial-gradient(closest-side, rgba(217,131,92,0.20), transparent)'
-                : 'radial-gradient(closest-side, color-mix(in srgb, var(--accent) 16%, transparent), transparent)',
-            }}
-          />
+          {ttsEnabled ? <Volume2 className="h-5 w-5" strokeWidth={1.6} /> : <VolumeX className="h-5 w-5" strokeWidth={1.6} />}
+        </button>
+        {settings.useAgentServer && (
+          <button
+            type="button"
+            onClick={onToggleKillSwitch}
+            title={killSwitchActive ? 'Let Mochi use this PC again' : 'Stop everything Mochi is doing (Ctrl+Shift+K)'}
+            className={`mr-2 inline-flex h-10 shrink-0 items-center gap-2 rounded-[10px] px-3.5 text-[15px] font-medium transition-colors pc:mr-0 ${
+              killSwitchActive
+                ? 'bg-[var(--ok)] text-[var(--bg-canvas)]'
+                : busy
+                  ? 'bg-[var(--stop)] text-white'
+                  : 'border border-[var(--border-soft)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+            }`}
+          >
+            {killSwitchActive ? <Play className="h-3.5 w-3.5 fill-current" /> : <Square className="h-3 w-3 fill-current" />}
+            {killSwitchActive ? 'Resume' : 'Stop'}
+          </button>
+        )}
+      </header>
 
-          {/* Top Controls Row */}
-          <div className="relative z-10 flex items-center justify-between gap-2">
-            {/* Left Menu + Mute icon buttons */}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenSidebar}
-                aria-label="Open chat threads"
-                className="flex h-[38px] w-[38px] items-center justify-center rounded-[12px] border border-[var(--border-soft)] bg-[var(--bg-surface-soft)]/70 text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] active:scale-95"
-              >
-                <span className="flex flex-col gap-[4.5px]" aria-hidden="true">
-                  <span className="block h-[1.8px] w-4 rounded-full bg-current" />
-                  <span className="block h-[1.8px] w-4 rounded-full bg-current" />
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onToggleTts}
-                aria-label={ttsEnabled ? 'Mute local voice replies' : 'Unmute local voice replies'}
-                aria-pressed={ttsEnabled}
-                title={ttsEnabled ? 'Local TTS on' : 'Local TTS muted'}
-                className={`flex h-[38px] w-[38px] items-center justify-center rounded-[12px] border transition active:scale-95 ${
-                  ttsEnabled
-                    ? 'bg-[var(--ok-soft)] border-[var(--ok)]/40 text-[var(--ok)]'
-                    : 'bg-[var(--bg-surface-soft)]/70 border-[var(--border-soft)] text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {ttsEnabled ? (
-                  <Volume2 className="h-[16px] w-[16px]" strokeWidth={2} />
-                ) : (
-                  <VolumeX className="h-[16px] w-[16px]" strokeWidth={1.9} />
-                )}
-              </button>
-            </div>
-
-            {/* Right calm Kill pill + Settings icon button */}
-            <div className="flex items-center gap-1.5">
-              {settings.useAgentServer && (
-                <button
-                  type="button"
-                  onClick={onToggleKillSwitch}
-                  aria-label={killSwitchActive ? 'Resume agent actions' : 'Kill switch stop'}
-                  title={killSwitchActive ? 'Resume PC agent' : 'Emergency stop'}
-                  className={`inline-flex h-[36px] items-center gap-1.5 rounded-full px-3 text-[12px] font-bold tracking-[0.05em] border transition active:scale-95 ${
-                    killSwitchActive
-                      ? 'bg-[var(--ok-soft)] border-[var(--ok)]/40 text-[var(--ok)]'
-                      : 'bg-[var(--danger-soft)] border-[var(--danger)]/40 text-[var(--danger)]'
-                  }`}
-                >
-                  {killSwitchActive ? (
-                    <>
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      <span>Resume</span>
-                    </>
-                  ) : (
-                    <>
-                      <ShieldAlert className="h-3.5 w-3.5" strokeWidth={2.2} />
-                      <span>Stop</span>
-                    </>
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                aria-label="Open Local Settings"
-                className="flex h-[38px] w-[38px] items-center justify-center rounded-[12px] border border-[var(--border-soft)] bg-[var(--bg-surface-soft)]/70 text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] active:scale-95"
-              >
-                <Settings className="h-[17px] w-[17px]" strokeWidth={1.85} />
-              </button>
-            </div>
-          </div>
-
-          {/* Centered Companion Presence */}
-          <div className="relative z-10 -mt-2 flex flex-col items-center">
-            <MuseAvatar size={76} state={effectiveMascotState} />
-            <h1 className="mt-2 font-display text-[28px] font-semibold tracking-[0.01em] text-[var(--ink-primary)] leading-none">
-              {BRAND.name}
-            </h1>
-            <p className="mt-1 font-display italic text-[14px] text-[var(--ink-muted)]">
-              {BRAND.tagline}
-            </p>
-            {settings.showDebugStats && (
-              <span className="mt-1.5 inline-flex max-w-[190px] truncate items-center rounded-full bg-[var(--bg-surface-soft)] border border-[var(--border-soft)] px-2.5 py-[2px] text-[10px] font-medium text-[var(--ink-muted)]">
-                {BRAND.modelBadge} • {settings.model}
-              </span>
-            )}
-          </div>
-        </header>
-      </div>
-
-      {/* Scrollable Message List */}
-      <main className="flex-1 overflow-y-auto px-4 pt-2 pb-4 space-y-4">
+      <main className="min-h-0 flex-1 overflow-y-auto">
+        <div className={`mx-auto w-full max-w-[680px] px-5 py-4 ${isNewChat ? 'h-full' : ''}`}>
+          {isNewChat && (
+            <HomeStart
+              mascotState={mood}
+              dueTasks={dueTasks}
+              pcAvailable={settings.useAgentServer}
+              disabled={isStreaming || isGeneratingImage}
+              onSend={(text) => onSendMessage(text)}
+              onPrefill={(text) => {
+                setInput(text);
+                inputRef.current?.focus();
+              }}
+            />
+          )}
+          {!isNewChat && <div className="space-y-6">
         {messages.map((msg, index) => {
+          // The start screen has already greeted the person.
+          if (index === 0 && /^(msg-welcome|intro-)/.test(msg.id)) return null;
           const isLast = index === messages.length - 1;
           const isUser = msg.role === 'user';
           const showTokBadge =
@@ -436,10 +422,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           return (
             <div key={msg.id} className="space-y-3">
-              {/* Message: Mochi in cream letter-paper bubble + avatar, User in roasted-caramel bubble */}
               {isUser ? (
                 <div className="flex justify-end">
-                  <div className="max-w-[84%] rounded-[22px] rounded-br-[7px] bg-[var(--accent-soft)] px-4 py-3 text-[14.5px] leading-[1.48] text-[var(--ink-primary)] shadow-[0_3px_10px_rgba(0,0,0,0.22)]">
+                  <div className="max-w-[88%] rounded-2xl rounded-br bg-[var(--bg-surface-soft)] px-4 py-3 text-[16px] leading-6">
                     {msg.images && msg.images.length > 0 && (
                       <div className="mb-2 flex flex-wrap gap-1.5">
                         {msg.images.map((src, i) => (
@@ -456,34 +441,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="flex items-end gap-2.5 max-w-[92%]">
-                  <MuseAvatar
-                    size={34}
-                    state={isLast && isStreaming ? 'thinking' : 'idle'}
-                    className="mb-0.5"
-                  />
-                  <div className="min-w-0 rounded-[22px] rounded-bl-[7px] bg-[var(--mochi-paper,#f1e7d4)] px-4 py-3 text-[15px] leading-[1.52] text-[var(--mochi-ink,#3c2f21)] shadow-[0_3px_14px_rgba(0,0,0,0.28)]">
-                    {isLast && isStreaming && !msg.content ? (
-                      <div
-                        className="flex items-center gap-2 py-0.5 text-[var(--mochi-ink,#3c2f21)]/75"
-                        aria-live="polite"
-                      >
-                        <span className="text-[13.5px] font-medium">
-                          {BRAND.name} is thinking…
-                        </span>
-                      </div>
-                    ) : (
-                      <p className="whitespace-pre-wrap break-words">{msg.content}</p>
-                    )}
-
-                    {showTokBadge && displayTok && (
-                      <div className="mt-1.5 flex justify-end">
-                        <span className="inline-flex rounded-full bg-black/10 px-2 py-0.5 text-[10px] font-medium text-[var(--mochi-ink,#3c2f21)]/75">
-                          {Math.round(displayTok)} tok/s
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                <div className="text-[16px] leading-6" aria-live={isLast ? 'polite' : undefined}>
+                  {isLast && isStreaming && !msg.content ? (
+                    <p className="text-[var(--ink-muted)]">Thinking</p>
+                  ) : (
+                    <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                  )}
+                  {showTokBadge && displayTok && (
+                    <p className="mt-1 text-[13px] tabular-nums text-[var(--ink-muted)]">{Math.round(displayTok)} tokens per second</p>
+                  )}
                 </div>
               )}
 
@@ -509,7 +475,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       type="button"
                       disabled={isStreaming || isGeneratingImage}
                       onClick={() => onSendMessage(chipText)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-primary)] border border-[var(--border-soft)] shadow-[var(--shadow-clay-sm)] transition hover:bg-[var(--bg-surface-soft)] active:scale-[0.98] disabled:opacity-50"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-[10px] border border-[var(--border-soft)] px-3.5 py-2 text-left text-[15px] transition-colors hover:bg-[var(--bg-surface-soft)] disabled:opacity-60"
                     >
                       <span>{chipText}</span>
                     </button>
@@ -533,7 +499,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                           key={chip.id}
                           type="button"
                           onClick={() => onQuickAction(chip)}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-surface)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-primary)] border border-[var(--border-soft)] shadow-[var(--shadow-clay-sm)] transition hover:bg-[var(--bg-surface-soft)] active:scale-[0.98]"
+                          className="inline-flex min-h-10 items-center gap-2 rounded-[10px] border border-[var(--border-soft)] px-3.5 py-2 text-left text-[15px] transition-colors hover:bg-[var(--bg-surface-soft)] disabled:opacity-60"
                         >
                           {renderChipIcon(chip.icon, chip.action)}
                           <span>{dynamicLabel}</span>
@@ -547,29 +513,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
         })}
 
         {isGeneratingImage && (
-          <div className="mochi-clay w-full overflow-hidden rounded-[22px]">
-            <div className="flex aspect-square w-full animate-pulse flex-col items-center justify-center gap-3 bg-[var(--bg-surface-soft)]">
-              <MuseAvatar size={44} state="thinking" />
-              <span className="text-[13px] font-medium text-[var(--ink-muted)]">
-                Generating image…
-              </span>
-            </div>
+          <div role="status" className="flex aspect-square w-full max-w-[420px] flex-col items-center justify-center gap-4 rounded-2xl bg-[var(--bg-surface)] text-[15px] text-[var(--ink-muted)]">
+            <MuseAvatar scale={3} state="thinking" />
+            Making your image
           </div>
         )}
-
-        <div ref={listEndRef} />
+          </div>}
+          <div ref={listEndRef} />
+        </div>
       </main>
 
-      {/* Gentle Toast */}
       {toast && (
-        <div className="pointer-events-none absolute bottom-[76px] left-1/2 z-30 -translate-x-1/2 whitespace-nowrap rounded-full bg-[var(--ink-primary)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--bg-surface)] shadow-lg">
+        <div role="status" className="pointer-events-none absolute bottom-[84px] left-1/2 z-30 w-max max-w-[calc(100%-32px)] -translate-x-1/2 rounded-[10px] bg-[var(--ink-primary)] px-4 py-2.5 text-center text-[15px] leading-5 text-[var(--bg-canvas)]">
           {toast}
         </div>
       )}
 
       {/* Attached Image Preview */}
       {attachedImages.length > 0 && (
-        <div className="flex items-center gap-2 px-5 pb-1.5">
+        <div className="mx-auto flex w-full max-w-[680px] items-center gap-2 px-5 pb-2">
           {attachedImages.map((img, idx) => (
             <div
               key={idx}
@@ -580,123 +542,96 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 type="button"
                 onClick={() => setAttachedImages((prev) => prev.filter((_, i) => i !== idx))}
                 aria-label="Remove attachment"
-                className="absolute right-0.5 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-black/70 text-white"
+                className="absolute right-0 top-0 grid h-6 w-6 place-items-center rounded-bl-lg bg-black/75 text-white"
               >
-                <X className="h-2.5 w-2.5" />
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
           ))}
-          <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-muted)]">
-            <ImageIcon className="h-3 w-3" />
-            Ready to send
-          </span>
         </div>
       )}
 
-      {/* Subtle Last Response Time Pill (shown when debug stats on or after a fast reply) */}
       {lastResponseMs !== null && settings.showDebugStats && !isStreaming && !isGeneratingImage && (
-        <div className="flex justify-center px-4 pb-1">
-          <span className="inline-flex items-center rounded-full bg-[var(--bg-surface-soft)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-muted)]">
-            Response •{' '}
-            {lastResponseMs < 1000
-              ? `${Math.round(lastResponseMs)}ms`
-              : `${(lastResponseMs / 1000).toFixed(1)}s`}
-          </span>
-        </div>
+        <p className="pb-1 text-center text-[13px] tabular-nums text-[var(--ink-muted)]">
+          Answered in {(lastResponseMs / 1000).toFixed(1)} s
+        </p>
       )}
 
-      {/* Floating Claymorphic Capsule Input Bar */}
-      <div className="px-4 pt-1 pb-1">
+      <div className="mx-auto w-full max-w-[680px] shrink-0 px-4 pb-3 pc:pb-5">
+        {imagineMode && (
+          <div className="mb-2 flex h-10 w-fit items-center gap-2 rounded-[10px] bg-[var(--bg-surface-soft)] pl-3 text-[15px]">
+            <Wand2 className="h-4 w-4 text-[var(--accent)]" strokeWidth={1.6} />
+            Make an image
+            <button type="button" onClick={() => setImagineMode(false)} aria-label="Go back to chatting" className="grid h-10 w-10 place-items-center text-[var(--ink-muted)] hover:text-[var(--ink-primary)]">
+              <X className="h-4 w-4" strokeWidth={1.8} />
+            </button>
+          </div>
+        )}
         <form
           onSubmit={handleSubmit}
-          className="mochi-clay flex items-center gap-2 rounded-full px-3 py-2"
+          className="flex h-14 items-center gap-1 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] px-1.5 focus-within:border-[var(--ink-muted)]"
         >
+          <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+          <div ref={addRef} className="relative">
+            <button type="button" onClick={() => setAddOpen((v) => !v)} aria-label="Add" aria-expanded={addOpen} className={iconButton}>
+              <Plus className="h-5 w-5" strokeWidth={1.6} />
+            </button>
+            {addOpen && (
+              <div className="absolute bottom-[52px] left-0 z-20 w-[200px] rounded-xl border border-[var(--border-soft)] bg-[var(--bg-surface-soft)] p-1 shadow-[var(--shadow-pop)]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddOpen(false);
+                    handleAttachClick();
+                  }}
+                  className="flex h-11 w-full items-center gap-3 rounded-lg px-3 text-[15px] hover:bg-[var(--bg-canvas)]"
+                >
+                  <ImageIcon className="h-[18px] w-[18px] text-[var(--ink-muted)]" strokeWidth={1.6} />
+                  Add a photo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddOpen(false);
+                    setImagineMode(true);
+                    inputRef.current?.focus();
+                  }}
+                  className="flex h-11 w-full items-center gap-3 rounded-lg px-3 text-[15px] hover:bg-[var(--bg-canvas)]"
+                >
+                  <Wand2 className="h-[18px] w-[18px] text-[var(--ink-muted)]" strokeWidth={1.6} />
+                  Make an image
+                </button>
+              </div>
+            )}
+          </div>
           <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            onChange={handleFileChange}
-            className="hidden"
-          />
-
-          <button
-            type="button"
-            onClick={handleAttachClick}
-            aria-label="Attach image"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--ink-muted)] transition hover:bg-[var(--bg-surface-soft)] hover:text-[var(--ink-primary)] active:scale-95"
-          >
-            <Plus className="h-[20px] w-[20px]" strokeWidth={1.9} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setImagineMode((prev) => !prev)}
-            aria-label={imagineMode ? 'Disable Imagine mode' : 'Enable Imagine mode'}
-            aria-pressed={imagineMode}
-            title={imagineMode ? 'Imagine mode active' : 'Generate image'}
-            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${
-              imagineMode
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)] ring-1 ring-[var(--accent)]/30'
-                : 'text-[var(--ink-muted)] hover:bg-[var(--bg-surface-soft)] hover:text-[var(--ink-primary)]'
-            }`}
-          >
-            <Sparkles className="h-[17px] w-[17px]" strokeWidth={1.95} />
-          </button>
-
-          <input
+            ref={inputRef}
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder={imagineMode ? 'Describe an image to generate...' : `Tell ${BRAND.name} anything...`}
-            aria-label={imagineMode ? 'Describe an image to generate' : `Tell ${BRAND.name} anything`}
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/75 focus:outline-none"
+            placeholder={imagineMode ? 'Describe the image' : `Message ${BRAND.name}`}
+            aria-label={imagineMode ? 'Describe the image' : `Message ${BRAND.name}`}
+            className="h-11 min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-[var(--ink-muted)]"
           />
-
           {isStreaming || isGeneratingImage ? (
-            <button
-              type="button"
-              onClick={onStopStreaming}
-              aria-label="Stop generating"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] shadow-[var(--shadow-clay-sm)] transition hover:opacity-95 active:scale-95"
-            >
-              <Square className="h-3.5 w-3.5 fill-current" />
+            <button type="button" onClick={onStopStreaming} aria-label="Stop this reply" className={sendButton}>
+              <Square className="h-4 w-4 fill-current" />
             </button>
           ) : canSend ? (
-            <button
-              type="submit"
-              aria-label="Send message"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] shadow-[var(--shadow-clay-sm)] transition hover:opacity-95 active:scale-95"
-            >
-              <ArrowUp className="h-4 w-4" strokeWidth={2.3} />
+            <button type="submit" aria-label="Send" className={sendButton}>
+              <ArrowUp className="h-5 w-5" strokeWidth={2} />
             </button>
           ) : (
             <button
               type="button"
               disabled={liveBusy}
               onClick={() => void handleToggleLive()}
-              aria-label={isLive ? 'Stop Mochi Live' : 'Go Live'}
+              aria-label={isLive ? 'Stop talking to Mochi' : 'Talk to Mochi'}
               aria-pressed={isLive}
-              title={isLive ? 'Stop Mochi Live (Alt+Space)' : 'Activate Mochi Live (Alt+Space)'}
-              className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold transition active:scale-95 disabled:opacity-60 ${
-                isLive
-                  ? 'bg-[#d9835c] text-[#241409] shadow-[0_2px_12px_rgba(217,131,92,0.45)]'
-                  : 'bg-[var(--bg-surface-soft)] text-[var(--ink-primary)] border border-[var(--border-soft)] hover:border-[#d9835c]/50'
-              }`}
+              title={isLive ? 'Stop listening (Alt+Space)' : 'Talk to Mochi (Alt+Space)'}
+              className={isLive ? sendButton : iconButton}
             >
-              {isLive ? (
-                <>
-                  <span className="relative flex h-2 w-2">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#241409]/70" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-[#241409]" />
-                  </span>
-                  <span>Live</span>
-                </>
-              ) : (
-                <>
-                  <Radio className="h-3.5 w-3.5 text-[#d9835c]" strokeWidth={2.2} />
-                  <span>Go Live</span>
-                </>
-              )}
+              <AudioLines className="h-5 w-5" strokeWidth={1.8} />
             </button>
           )}
         </form>

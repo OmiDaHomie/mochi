@@ -11,20 +11,14 @@ export default defineConfig({
       includeAssets: [
         'icon-192.svg',
         'icon-512.svg',
-        'mochi-mascot.webp',
-        'mochi-typing.webp',
-        'mochi-launching.webp',
-        'mochi-happy.webp',
-        'mochi-listening.webp',
       ],
       manifest: {
         name: BRAND.name,
         short_name: BRAND.name,
         description: `${BRAND.name} — ${BRAND.tagline}`,
-        theme_color: '#120f0d',
-        background_color: '#120f0d',
+        theme_color: '#161311',
+        background_color: '#161311',
         display: 'standalone',
-        orientation: 'portrait',
         start_url: '/',
         icons: [
           {

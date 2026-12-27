@@ -1,7 +1,7 @@
 # Mochi — Private Local AI Assistant (Project Handoff)
 
 **Workspace:** Repository root (`mochi`)
-**Brand:** Mochi (Kinako Hearth warm-clay personal assistant, 100% local/private)
+**Brand:** Mochi (pixel art rice cake, personal assistant, 100% local/private)
 **Host OS:** Windows 11 (with cross-platform core)
 **Runtimes:** Node.js `>= 22.5` (built-in `node:sqlite`, `node:http`, `fetch`), Python `3.11+` (optional voice), local Ollama (`http://127.0.0.1:11434`)
 
@@ -22,7 +22,8 @@
 - `src/components/LiveCards.tsx` — Claymorphic renderers for all 8 card types (`timeline`, `places`, `checklist`, `summary`, `comparison`, `image`, `approval`, `task-progress`) with Save to Tasks & Save to Notebook.
 - `src/components/RichCards.tsx` — Seeded `JapanAlbumCard`, expandable `KyotoMapCard` modal, `GeneratedImageCard` (download + lightbox).
 - `src/components/SettingsView.tsx` — Ollama Connection, Home-PC Agent Server (URL, token, health), Google Calendar OAuth connect card, Model Picker, Hardware Status, Local Mobile toggles, PWA Install guide.
-- `src/components/BottomDock.tsx`, `MuseAvatar.tsx`, `SidebarDrawer.tsx` — 5-icon floating dock, claymorphic Mochi SVG mascot, local thread drawer.
+- `src/components/Sidebar.tsx`, `TodayPanel.tsx` — navigation, chats and today's tasks in PC-sized windows. `BottomDock.tsx` and `SidebarDrawer.tsx` do the same job on phones.
+- `src/components/MuseAvatar.tsx` — plays the pixel mascot. `scripts/mascot.py` draws its sheets and the app icons.
 - `src/lib/cardProtocol.ts` — `MuseReply` (`{ say, cards, chips }`), 8-type `Card` union, hand-written `parseMuseReply()` validator.
 - `src/lib/persona.ts` — `buildSystemPrompt(brandName, memory?)` enforcing 1–3 sentence warm assistant persona & card-first JSON.
 - `src/lib/agentClient.ts` — SSE client for Home-PC Agent Server (`streamAgentChat`, `respondToApproval`, `checkServerHealth`, tasks, artifacts, proactive feed).

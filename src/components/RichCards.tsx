@@ -102,10 +102,10 @@ export const JapanAlbumCard: React.FC = () => {
 
       {/* Bottom info block */}
       <div className="px-4 py-3 bg-[#EBECEF]">
-        <p className="text-[13.5px] font-semibold text-[#1E1E24] leading-snug">
+        <p className="text-[15px] font-medium text-[#1E1E24] leading-snug">
           Local Photo Album Scan • December Trip
         </p>
-        <p className="mt-1 text-[12.5px] text-[#666672] leading-[1.4]">
+        <p className="mt-1 text-[14px] text-[#666672] leading-[1.4]">
           Found 12 photos in /storage/photos/ matching Japan. Want me to generate an itinerary?
         </p>
       </div>
@@ -268,7 +268,7 @@ export const KyotoMapCard: React.FC = () => {
           className="group absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-[58%] flex flex-col items-center focus:outline-none"
           aria-label="Open Kyoto itinerary map"
         >
-          <div className="h-[52px] w-[52px] rounded-[13px] bg-white p-[3px] shadow-[0_6px_16px_rgba(0,0,0,0.16)] transition-transform duration-150 group-hover:scale-105 group-active:scale-95">
+          <div className="h-[52px] w-[52px] rounded-[13px] bg-white p-[3px] shadow-[0_6px_16px_rgba(0,0,0,0.16)] transition-transform duration-150 group-hover:scale-105 group-">
             <TempleThumbSvg />
           </div>
           <div className="mt-1.5 h-3 w-3 rounded-full bg-white shadow-[0_2px_6px_rgba(0,0,0,0.22)] flex items-center justify-center">
@@ -280,7 +280,7 @@ export const KyotoMapCard: React.FC = () => {
         <button
           type="button"
           onClick={() => setExpanded(true)}
-          className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#22222A] shadow-[0_2px_10px_rgba(0,0,0,0.1)] backdrop-blur-sm transition hover:bg-white active:scale-95"
+          className="absolute right-3 top-3 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#22222A] shadow-[0_2px_10px_rgba(0,0,0,0.1)] backdrop-blur-sm transition hover:bg-white "
           aria-label="Expand Kyoto map"
         >
           <Maximize2 className="h-4 w-4" strokeWidth={2.1} />
@@ -319,7 +319,7 @@ export const KyotoMapCard: React.FC = () => {
                 >
                   <X className="h-4 w-4" />
                 </button>
-                <div className="absolute left-3 bottom-3 inline-flex items-center gap-1.5 rounded-full bg-white/92 px-3 py-1 text-[11.5px] font-semibold text-[#23232A] shadow-sm backdrop-blur-sm">
+                <div className="absolute left-3 bottom-3 inline-flex items-center gap-1.5 rounded-full bg-white/92 px-3 py-1 text-[13px] font-medium text-[#23232A] shadow-sm backdrop-blur-sm">
                   <MapPin className="h-3.5 w-3.5 text-[#C4412D]" />
                   Kyoto Day 1 • 4 Local Photo Matches
                 </div>
@@ -328,10 +328,10 @@ export const KyotoMapCard: React.FC = () => {
               {/* Itinerary Details */}
               <div className="max-h-[52vh] overflow-y-auto p-4 space-y-2.5">
                 <div className="flex items-center justify-between px-1">
-                  <h3 className="text-[15px] font-semibold text-[#1D1D22]">
+                  <h3 className="text-[15px] font-medium text-[#1D1D22]">
                     Kyoto Temples &amp; Nishiki Market
                   </h3>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEFF3] px-2.5 py-0.5 text-[11px] font-medium text-[#666673]">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEFF3] px-2.5 py-0.5 text-[13px] font-medium text-[#666673]">
                     <Sparkles className="h-3 w-3" /> Local Draft
                   </span>
                 </div>
@@ -342,16 +342,16 @@ export const KyotoMapCard: React.FC = () => {
                     className="rounded-2xl bg-white p-3 shadow-[0_1px_6px_rgba(0,0,0,0.04)] border border-black/[0.03]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13.5px] font-semibold text-[#1E1E24]">
+                      <span className="text-[15px] font-medium text-[#1E1E24]">
                         {stop.title}
                       </span>
-                      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#70707C]">
+                      <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[#70707C]">
                         <Clock className="h-3 w-3" />
                         {stop.time}
                       </span>
                     </div>
-                    <p className="text-[11.5px] font-medium text-[#848492]">{stop.area}</p>
-                    <p className="mt-1 text-[12.5px] text-[#555562] leading-snug">{stop.note}</p>
+                    <p className="text-[13px] font-medium text-[#848492]">{stop.area}</p>
+                    <p className="mt-1 text-[14px] text-[#555562] leading-snug">{stop.note}</p>
                   </div>
                 ))}
               </div>
@@ -410,7 +410,7 @@ export const GeneratedImageCard: React.FC<{ image: GeneratedImage }> = ({ image 
           />
 
           {/* Top-left subtle status pill */}
-          <span className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-1 text-[11px] font-medium text-[#2A2A34] shadow-sm backdrop-blur-md">
+          <span className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-full bg-white/90 px-2.5 py-1 text-[13px] font-medium text-[#2A2A34] shadow-sm backdrop-blur-md">
             <Sparkles className="h-3 w-3 text-[#7A6A96]" />
             {statusLabel}
           </span>
@@ -421,7 +421,7 @@ export const GeneratedImageCard: React.FC<{ image: GeneratedImage }> = ({ image 
               type="button"
               onClick={handleDownload}
               aria-label="Download generated image"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/92 text-[#22222A] shadow-sm backdrop-blur-md transition hover:bg-white active:scale-95"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/92 text-[#22222A] shadow-sm backdrop-blur-md transition hover:bg-white "
             >
               <Download className="h-3.5 w-3.5" strokeWidth={2.1} />
             </button>
@@ -432,7 +432,7 @@ export const GeneratedImageCard: React.FC<{ image: GeneratedImage }> = ({ image 
                 setExpanded(true);
               }}
               aria-label="Expand image"
-              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/92 text-[#22222A] shadow-sm backdrop-blur-md transition hover:bg-white active:scale-95"
+              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/92 text-[#22222A] shadow-sm backdrop-blur-md transition hover:bg-white "
             >
               <Maximize2 className="h-3.5 w-3.5" strokeWidth={2.1} />
             </button>
@@ -440,7 +440,7 @@ export const GeneratedImageCard: React.FC<{ image: GeneratedImage }> = ({ image 
         </div>
 
         <div className="px-4 py-2.5 bg-[#EBECEF]">
-          <p className="text-[12.5px] leading-[1.4] text-[#4C4C58] line-clamp-2">
+          <p className="text-[14px] leading-[1.4] text-[#4C4C58] line-clamp-2">
             “{image.prompt}”
           </p>
         </div>
@@ -481,17 +481,17 @@ export const GeneratedImageCard: React.FC<{ image: GeneratedImage }> = ({ image 
               </div>
               <div className="p-4 flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEFF4] px-2.5 py-0.5 text-[11px] font-medium text-[#5A5A68]">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#EFEFF4] px-2.5 py-0.5 text-[13px] font-medium text-[#5A5A68]">
                     <Sparkles className="h-3 w-3 text-[#7A6A96]" />
                     {statusLabel} • {image.width}×{image.height}
                   </span>
-                  <p className="mt-2 text-[13px] leading-snug text-[#2A2A32]">{image.prompt}</p>
+                  <p className="mt-2 text-[14px] leading-snug text-[#2A2A32]">{image.prompt}</p>
                 </div>
                 <button
                   type="button"
                   onClick={handleDownload}
                   aria-label="Download image"
-                  className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-[#1E1E24] px-3.5 py-2 text-[12px] font-medium text-white shadow-sm hover:bg-[#32323C] active:scale-95"
+                  className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-[#1E1E24] px-3.5 py-2 text-[13px] font-medium text-white shadow-sm hover:bg-[#32323C] "
                 >
                   <Download className="h-3.5 w-3.5" />
                   Save
