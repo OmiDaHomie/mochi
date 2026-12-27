@@ -1,6 +1,6 @@
 # Mochi — Private Local AI Assistant
 
-**Everything stays home.** Mochi is a 100% local personal AI assistant for Windows + PWA powered by [Ollama](https://ollama.com). Chat, tool calling, memory, reminders, goals, browser automation, voice input/output, and Windows PC control all run on your own machine with zero cloud LLM calls and zero telemetry.
+**Everything stays home.** Mochi is a 100% local personal AI assistant for Windows + PWA powered by [Ollama](https://ollama.com). Chat, tool calling, memory, reminders, browser automation, voice input/output, and Windows PC control all run on your own machine with zero cloud LLM calls and zero telemetry.
 
 ## Meet the 9 Flavour Themes
 
@@ -22,7 +22,7 @@ Mochi is a grilled rice cake with a seaweed belt. Each flavour changes the app's
 - **Windows PC Control + Safety Gate:** App allowlist, permanent hard-blocklist for password managers & banking apps, approval-gated destructive actions, per-tool Trusted / Turbo Mode, JSONL audit log, and an instant global Kill Switch.
 - **Local Voice Layer (`voice/`):** Optional push-to-talk (`Ctrl+Shift+Space`) or wake-word daemon using offline `faster-whisper` STT, RMS silence detection, native Windows SAPI TTS, and a global `Ctrl+Shift+K` Kill Switch.
 - **Electron Desktop App (`desktop/`):** Single-port launcher with system tray, auto-started local server, standalone window, and **Mochi Live** floating command bar + capture-proof screen overlay.
-- **Proactive Engine & Optional Connectors:** Daily 08:00 Open-Meteo Morning Briefing, 15-minute calendar conflict watcher, recurring reminders, multi-step goals, document uploads (`.txt`/`.md`/`.csv`/`.json`), plus optional Google Calendar/Gmail OAuth, `ntfy` push, and Telegram bot.
+- **Reminders and optional connectors:** Reminders that ring as a Windows notification and in every open Mochi, daily or weekly at the same clock time. With Google Calendar connected, one notice per upcoming meeting and a question when two overlap. Optional Gmail, Telegram bot, `ntfy` push, and a morning briefing (off by default, turn it on with `MORNING_BRIEFING=1` in `server/.env`).
 
 ## Mochi Live & Dual-Monitor Gaming Workflow
 
@@ -33,8 +33,8 @@ Mochi Live lets you control a second monitor (browser, guides, music, notes) by 
 - **`PageDown`** *(or `Alt+Shift+V`)* — Toggle local `faster-whisper` voice capture on/off from any fullscreen game.
 - **`Ctrl+Shift+K`** *(or double-`Esc`)* — Instant Kill Switch + clear screen annotations.
 - **`Ctrl+K`** — Quick-jump Command Palette (tabs, notes, tasks, saved routines, Live Bar toggle).
-- **`Observe | Guide | Assist | Act` modes** — Read/OCR only, numbered highlight walkthrough, collaborative control (default), or multi-step execution.
-- **Live Assist Subsystems (`server/src/live/`):** Adaptive in-memory screen awareness, `Windows.Media.Ocr` fallback + opt-in local `gemma4:12b` VLM hook, instant context/reference resolver, `<1ms` interruption & steering controller, multi-signal UIA verification & undo stack, per-app permission matrix, lock-screen suspension, Teach-by-Demonstration semantic recorder, proactivity slider, and voice barge-in helper.
+- **`Observe | Guide | Assist | Act` modes** — Read only, numbered highlight walkthrough, collaborative control (default), or multi-step execution.
+- **Live Assist (`server/src/live/`):** In-memory screen awareness, a controller for stop, wait and steering words, checks that a click did something, per-app rules, and suspension while the screen is locked.
 
 ## Architecture
 
@@ -45,7 +45,7 @@ flowchart LR
   Server -->|Fast Router <1ms| PC["Windows Adapter & Safety Gate"]
   Server -->|Tool Loop| Ollama["Local Ollama (:11434, qwen3:14b)"]
   Server -->|Playwright + SSRF Guard| Web["Public Web"]
-  Server -->|node:sqlite| DB["SQLite (threads, memory, tasks, goals, reminders)"]
+  Server -->|node:sqlite| DB["SQLite (threads, memory, tasks, notes, reminders)"]
   Server -.->|Optional OAuth / Push| Ext["Google Calendar / Gmail / ntfy / Telegram"]
 ```
 
@@ -55,6 +55,8 @@ flowchart LR
 - **Host, Origin & Content-Type Enforcement:** Validates `Host` against `127.0.0.1`, `localhost`, `BIND`, and `PUBLIC_HOST` (`403` on mismatch), enforces `Origin` allowlists, and requires `application/json` on mutations.
 - **Optional Single-Port HTTPS:** Set `TLS_CERT` and `TLS_KEY` to serve both API and PWA over HTTPS on the same port.
 - **One gate for every action:** Each `pc_*` and `browser_*` call the model makes passes the kill switch, lock screen, Observe/Guide mode and blocklist in `server/src/toolGate.ts`, and is written to the audit log.
+- **Questions show what will happen:** An approval names the window and shows the exact text, keys or value. After a yes, Mochi goes back to that window first, and does nothing if it is gone.
+- **The emergency stop stays on** until someone presses Resume, and shows on every device. Turning on Mochi Live can't lift it.
 - **Untrusted content:** While a web page, email, calendar entry, file, clipboard or window text is in the model's context, `pc_*` actions ask first. While any of your private data is there, so does anything that leaves the PC, unless you typed the link yourself.
 - **Blocklists:** Password managers, banking sites and destructive key combos (`%{F4}`, `^+{ESC}`, `^%{DEL}`) are blocked, even in Turbo Mode.
 
@@ -83,6 +85,8 @@ Or launch via PowerShell + Edge/Chrome app window:
 .\start-mochi.ps1
 ```
 
+To use another model, pull it with Ollama and choose it in **Settings → Model**. The choice counts for all your devices and is remembered until you change `MODEL` in `server/.env`.
+
 ## Optional model: Loyal 6GB
 
 [Loyal 6GB](https://huggingface.co/LoyalAI/loyal-6gb) (Apache 2.0) is a 27B model compressed to 6.2 GB. Ollama can't load it yet, so Mochi runs it in its own copy of llama.cpp, using Vulkan on AMD, NVIDIA or Intel graphics. 64-bit Windows only.
@@ -106,7 +110,7 @@ Your phone uses the same Mochi that runs on your PC, so the PC has to be on. Not
 2. With the phone on the same Wi-Fi, scan the code with its camera.
 3. In the phone's browser menu, choose **Add to Home screen**.
 
-Phone access is off until you turn it on, and uses its own token on port 8788. Phones can chat, manage notes and tasks, approve actions and use the kill switch. Safety settings, Google credentials, updates and pairing can only be changed on the PC. **Disconnect phones** signs every phone out.
+Phone access is off until you turn it on, and uses its own token on port 8788. Phones can chat, manage notes and tasks, approve actions and use the kill switch. Safety settings, Google credentials, updates, pairing and the PC's microphone can only be used on the PC. **Disconnect phones** signs every phone out.
 
 This link is not encrypted, so use it only on Wi-Fi you trust. For an encrypted address that also works away from home and installs as a full-screen app, use [Tailscale](https://tailscale.com) on both devices:
 
@@ -138,19 +142,22 @@ If `git pull` complains about `package-lock.json`, run `git checkout -- package-
 npm.cmd run typecheck
 npm.cmd run test:all
 
+# Click through the built app in Chrome, with a stand-in for the model
+npm.cmd run build
+npm.cmd run e2e
+
 # Run Voice daemon unit tests (Python standard library only)
 python -m unittest voice/test_voice.py
 
-# Run Live Assist end-to-end evaluation suite (12/12 scenarios)
+# Run Live Assist end-to-end evaluation suite (9 scenarios)
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **206** (`28` PWA + `161` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **224** (`33` PWA + `174` server + `17` voice), plus **8** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 
 - **Office adapters:** Structured local readers/writers for Word, Excel, and PowerPoint workflows.
-- **Live hardware benchmarks:** End-to-end measurements for `Windows.Media.Ocr`, `gemma4:12b` ↔ `qwen3:14b` VRAM swap, and hands-free voice barge-in.
 
 ## License
 

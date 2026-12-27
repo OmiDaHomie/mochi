@@ -10,7 +10,7 @@ import { emitOverlay, overlaySubscriberCount, subscribeOverlay, updateLiveConfig
 import { routeFastCommand } from '../src/pc/router.ts';
 import { appendAuditLog, defaultSafetyConfig, describePcAction, evaluateSafety } from '../src/pc/safety.ts';
 import { clickUiElement, findBestUiElement, type InspectWindowResult, type UiElement } from '../src/pc/uiAutomation.ts';
-import { classifyVoiceIntent, createApp } from '../src/server.ts';
+import { spokenAnswer, createApp } from '../src/server.ts';
 import { num } from '../src/tools.ts';
 
 describe('UI Automation & safety', () => {
@@ -239,31 +239,10 @@ describe('overlayBus & /pc/live endpoints', () => {
     });
   });
 
-  it('classifyVoiceIntent filters side chatter and handles voice approvals', () => {
-    expect(
-      classifyVoiceIntent("No, I can't. No, no. Let me just fix the headphones.", {
-        alwaysOn: true,
-        inFollowUpWindow: true,
-      }),
-    ).toBe('ignore');
-    expect(
-      classifyVoiceIntent('can you open up Path of Exile 2 for me?', {
-        alwaysOn: true,
-        inFollowUpWindow: false,
-      }),
-    ).toBe('command');
-    expect(
-      classifyVoiceIntent('yes, go ahead', {
-        alwaysOn: true,
-        hasPendingApproval: true,
-      }),
-    ).toBe('approve');
-    expect(
-      classifyVoiceIntent('not now', {
-        alwaysOn: true,
-        hasPendingApproval: true,
-      }),
-    ).toBe('deny');
+  it('tells a spoken yes or no from anything else, and reads numbers from model args', () => {
+    expect(spokenAnswer('Yes, go ahead.')).toBe(true);
+    expect(spokenAnswer('not now')).toBe(false);
+    expect(spokenAnswer('open Spotify')).toBeNull();
     expect(num('3', -1)).toBe(3);
     expect(num('450.5', 0)).toBe(450.5);
     expect(num('bad', -1)).toBe(-1);

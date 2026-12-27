@@ -4,7 +4,7 @@ import { createServer as createHttpsServer } from 'node:https';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
-import { HttpError, runChat, systemPrompt, type AgentEvent } from './agent.ts';
+import { HttpError, resumeApproval, runChat, systemPrompt, threadView, type AgentEvent } from './agent.ts';
 import {
   buildGoogleAuthUrl,
   disconnectCalendar,
@@ -14,17 +14,9 @@ import {
   saveCalendarCredentials,
 } from './calendar.ts';
 import type { Config } from './config.ts';
-import { getMessages } from './db.ts';
-import { saveUploadedDocument } from './documents.ts';
-import { createGoal, deleteGoal, listGoals, updateGoalStep } from './goals.ts';
 import { isNtfyConfigured } from './notifier.ts';
-import { ollamaStatus, type ModelStatus } from './ollama.ts';
-import {
-  listProactiveFeed,
-  runConflictWatcher,
-  runMorningBriefing,
-  type ProactiveDeps,
-} from './proactive.ts';
+import { listOllamaModels, ollamaStatus, type ModelStatus } from './ollama.ts';
+import type { ProactiveDeps } from './proactive.ts';
 import { createReminder, deleteReminder, listReminders } from './reminders.ts';
 import { deleteRoutine, findRoutine, listRoutines, matchRoutineTrigger, runSavedRoutine } from './routines.ts';
 import {
@@ -41,11 +33,10 @@ import {
   type TaskPriority,
 } from './workspaceItems.ts';
 import { estimatePromptTokens } from './memoryFiles.ts';
-import { cancelTask, listTasks, resumeApprovalAndSyncTask, startBackgroundTask } from './tasks.ts';
-import { runGatedTool } from './toolGate.ts';
-import { findTool } from './tools.ts';
+import { startRun, stopRuns } from './runs.ts';
+import type { SettingsStore } from './settings.ts';
 import { emitOverlay, getLiveConfig, getLiveMode, setLiveMode, subscribeOverlay, updateLiveConfig } from './pc/overlayBus.ts';
-import { getLiveRuntime, type InteractionMode, type ProactivityLevel } from './live/index.ts';
+import { getLiveRuntime, type InteractionMode } from './live/index.ts';
 import { executePcAction, routeFastCommand } from './pc/router.ts';
 import {
   APPROVAL_REQUIRED_TOOLS,
@@ -61,7 +52,7 @@ import {
 import { createPlatformAdapter } from './pc/windows.ts';
 import { homeNetworkAddresses, type PhoneAccess } from './phoneAccess.ts';
 import { createUpdater, type Updater } from './updater.ts';
-import { isVoiceRecording, listenWithWarmWorker, startManualVoiceRecording, stopManualVoiceRecording } from './voiceWorker.ts';
+import { isVoiceRecording, startManualVoiceRecording, stopManualVoiceRecording } from './voiceWorker.ts';
 
 const MAX_BODY = 25 * 1024 * 1024; // base64 photos
 
@@ -141,53 +132,24 @@ export type AppConfig = Pick<Config, 'deviceToken' | 'corsOrigin' | 'ollamaUrl' 
   phoneAccess?: PhoneAccess;
   /** Set when something other than Ollama runs the model. */
   modelStatus?: () => Promise<ModelStatus>;
+  settings?: SettingsStore;
+  /** Changes the model for every reply from now on. */
+  setModel?: (model: string) => void;
 };
-
-export type VoiceIntent = 'command' | 'ignore' | 'approve' | 'deny';
 
 const VOICE_APPROVE_RE =
   /^(?:(?:yes|yeah|yep|sure|ok|okay)(?:[,\s]+(?:go ahead|do it|allow|approve|please))?|allow|approve|go ahead|do it)$/i;
 const VOICE_DENY_RE =
   /^(?:(?:no|nope)(?:[,\s]+(?:thanks|thank you|skip|not now|cancel))?|deny|skip|not now|don't|cancel)$/i;
-const VOICE_ACTION_LEAD_RE =
-  /^(?:open|launch|start|run|close|quit|focus|switch|search|google|look up|find|check|inspect|click|press|type|write|scroll|read|summarize|explain|tell me|show me|where|what|how|why|who|when|set|create|add|remove|delete|remind|remember|forget|save|take|mute|unmute|play|pause|next|previous|volume|stop|cancel|wait|clear)\b/i;
-const VOICE_CHATTER_RE = /^(?:no,\s*i\b|wait,\s*i\b|hold on|hang on|sorry|bro\b|dude\b|man\b)/i;
 
-export function classifyVoiceIntent(
-  rawTranscript: string,
-  opts: {
-    alwaysOn?: boolean;
-    inFollowUpWindow?: boolean;
-    hasPendingApproval?: boolean;
-    hasRoutineMatch?: boolean;
-  } = {},
-): VoiceIntent {
-  const trimmed = rawTranscript.trim();
-  const stripped = trimmed.replace(/[.?!,]+$/, '').trim();
-  if (!stripped) return 'ignore';
-
-  if (opts.hasPendingApproval) {
-    if (VOICE_APPROVE_RE.test(stripped)) return 'approve';
-    if (VOICE_DENY_RE.test(stripped)) return 'deny';
-  }
-
-  if (!opts.alwaysOn) return 'command';
-  if (/\b(?:mochi|puiu)\b/i.test(trimmed)) return 'command';
-  if (opts.hasRoutineMatch || routeFastCommand(trimmed) !== null) return 'command';
-
-  const withoutLead = stripped
-    .replace(/^(?:(?:hey|ok|okay)\s+)?(?:(?:please|can you|could you)\s+)*/i, '')
-    .trim();
-  if (VOICE_ACTION_LEAD_RE.test(withoutLead)) return 'command';
-
-  if (opts.inFollowUpWindow && !VOICE_CHATTER_RE.test(trimmed)) {
-    return 'command';
-  }
-  return 'ignore';
+/** A spoken yes or no to an open question, or null when it was something else. */
+export function spokenAnswer(transcript: string): boolean | null {
+  const said = transcript.trim().replace(/[.?!,]+$/, '').trim();
+  if (VOICE_APPROVE_RE.test(said)) return true;
+  return VOICE_DENY_RE.test(said) ? false : null;
 }
 
 export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
-  let lastVoiceInteractionAt = 0;
   const allowedHosts = new Set(
     ['127.0.0.1', 'localhost', config.bind, config.publicHost]
       .filter((h): h is string => Boolean(h))
@@ -245,10 +207,6 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
         scheme,
         startNonces,
         oauthStates,
-        getLastVoiceAt: () => lastVoiceInteractionAt,
-        touchVoiceAt: () => {
-          lastVoiceInteractionAt = Date.now();
-        },
       });
     } catch (e) {
       const status = e instanceof HttpError ? e.status : 500;
@@ -274,12 +232,24 @@ export function createApp(deps: ProactiveDeps, config: AppConfig): Server {
   return createServer((req, res) => void handler(req, res));
 }
 
-/** Safety rules, credentials, updates and pairing stay on the PC, so a lost phone can't loosen them. */
+/**
+ * Safety rules, credentials, updates and pairing stay on the PC, so a lost phone can't loosen them.
+ * So does the PC's microphone, so it can't be used to listen in.
+ */
 function isPcOnlyRoute(method: string, pathname: string): boolean {
   if (pathname === '/phone' || pathname.startsWith('/phone/')) return true;
   return (
     method !== 'GET' &&
-    ['/pc/safety', '/pc/live/permissions', '/auth/google/credentials', '/update/check', '/update/apply'].includes(pathname)
+    [
+      '/pc/safety',
+      '/pc/live/permissions',
+      '/pc/live/toggle',
+      '/pc/voice/start',
+      '/pc/voice/stop',
+      '/auth/google/credentials',
+      '/update/check',
+      '/update/apply',
+    ].includes(pathname)
   );
 }
 
@@ -287,14 +257,15 @@ interface RouteCtx {
   updater: Updater;
   phoneAccess?: PhoneAccess;
   modelStatus?: () => Promise<ModelStatus>;
+  settings?: SettingsStore;
+  /** Changes the model for every reply from now on. */
+  setModel?: (model: string) => void;
   ollamaUrl: string;
   model: string;
   bind?: string;
   scheme: 'http' | 'https';
   startNonces: Map<string, number>;
   oauthStates: Map<string, number>;
-  getLastVoiceAt: () => number;
-  touchVoiceAt: () => void;
 }
 
 function consumeNonce(map: Map<string, number>, value: string | null): boolean {
@@ -319,8 +290,9 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     return json(res, 200, { ok: true, killed: false });
   }
   if (req.method === 'POST' && pathname === '/pc/cancel') {
+    // Ends what Mochi is doing now. The emergency stop, if it is on, stays on.
+    stopRuns();
     emitOverlay({ kind: 'clear' });
-    resetKillSwitch();
     return json(res, 200, { ok: true, cancelled: true });
   }
   if (req.method === 'GET' && pathname === '/pc/status') {
@@ -367,6 +339,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     if (typeof body.turboMode === 'boolean') {
       cfg.turboMode = body.turboMode;
     }
+    config.settings?.set({ trustedTools: cfg.trustedTools, allowlist: cfg.allowlist, turboMode: Boolean(cfg.turboMode) });
     return json(res, 200, {
       ok: true,
       allowlist: cfg.allowlist,
@@ -417,11 +390,6 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     }
     return json(res, 200, { ok: true, interrupted: hadActive });
   }
-  if (req.method === 'POST' && pathname === '/pc/listen') {
-    console.log('[pc/listen] Starting local mic capture (warm worker)...');
-    const result = await listenWithWarmWorker(res);
-    return json(res, 200, result);
-  }
   if (req.method === 'POST' && pathname === '/pc/voice/start') {
     const started = await startManualVoiceRecording();
     return json(res, started.ok ? 200 : 500, started);
@@ -433,13 +401,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
       return json(res, 200, { ok: false, error: listenRes.error || 'No speech detected.' });
     }
     const text = listenRes.text.trim();
-    config.touchVoiceAt();
-    if (body.hasPendingApproval) {
-      const intent = classifyVoiceIntent(text, { alwaysOn: false, hasPendingApproval: true });
-      if (intent === 'approve' || intent === 'deny') {
-        return json(res, 200, { ok: true, mode: 'approval', approve: intent === 'approve', text });
-      }
-    }
+    const answer = body.hasPendingApproval ? spokenAnswer(text) : null;
+    if (answer !== null) return json(res, 200, { ok: true, mode: 'approval', approve: answer, text });
     const matchedRoutine = matchRoutineTrigger(deps.db, text);
     if (matchedRoutine) {
       const safetyConfig = (deps.safetyConfig ??= defaultSafetyConfig());
@@ -480,73 +443,6 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
           status: execRes.status,
           message: execRes.message,
           text,
-          durationMs: execRes.durationMs,
-        });
-      }
-    }
-    return json(res, 200, { ok: true, mode: 'chat', text });
-  }
-  if (req.method === 'POST' && pathname === '/pc/voice-command') {
-    const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
-    console.log('[pc/voice-command] Starting local mic capture...');
-    const listenRes = await listenWithWarmWorker(res);
-    if (!listenRes.ok || !listenRes.text?.trim()) {
-      return json(res, 200, { ok: false, error: listenRes.error || 'No speech detected.' });
-    }
-    const text = listenRes.text.trim();
-    const matchedRoutine = matchRoutineTrigger(deps.db, text);
-    const inFollowUpWindow = config.getLastVoiceAt() > 0 && Date.now() - config.getLastVoiceAt() <= 18_000;
-    const intent = classifyVoiceIntent(text, {
-      alwaysOn: Boolean(body.alwaysOn),
-      hasPendingApproval: Boolean(body.hasPendingApproval),
-      inFollowUpWindow,
-      hasRoutineMatch: Boolean(matchedRoutine),
-    });
-    if (intent === 'ignore') {
-      console.log('[pc/voice-command] Ignored side chatter:', text);
-      return json(res, 200, { ok: true, mode: 'ignored', text });
-    }
-    config.touchVoiceAt();
-    if (intent === 'approve' || intent === 'deny') {
-      return json(res, 200, { ok: true, mode: 'approval', approve: intent === 'approve', text });
-    }
-    if (matchedRoutine) {
-      const safetyConfig = (deps.safetyConfig ??= defaultSafetyConfig());
-      const rRes = await runSavedRoutine({
-        routine: matchedRoutine,
-        source: 'voice',
-        adapter: deps.pcAdapter,
-        config: safetyConfig,
-        logPath: deps.auditLogPath,
-      });
-      if (rRes.status !== 'require_approval') {
-        return json(res, 200, {
-          ok: rRes.ok,
-          mode: 'router',
-          status: rRes.status,
-          message: rRes.message,
-          durationMs: rRes.durationMs,
-        });
-      }
-    }
-    const routed = routeFastCommand(text);
-    if (routed) {
-      const safetyConfig = (deps.safetyConfig ??= defaultSafetyConfig());
-      const execRes = await executePcAction({
-        tool: routed.tool,
-        args: routed.args,
-        source: 'voice',
-        path: 'router',
-        adapter: deps.pcAdapter ?? createPlatformAdapter(),
-        config: safetyConfig,
-        logPath: deps.auditLogPath,
-      });
-      if (execRes.status !== 'require_approval') {
-        return json(res, 200, {
-          ok: true,
-          mode: 'router',
-          status: execRes.status,
-          message: execRes.message,
           durationMs: execRes.durationMs,
         });
       }
@@ -560,9 +456,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
   if (req.method === 'POST' && pathname === '/pc/live/toggle') {
     const body = await readJson(req);
     const next = typeof body.active === 'boolean' ? body.active : !getLiveMode();
-    if (next && isKillSwitchActive()) {
-      resetKillSwitch();
-    }
+    if (next && isKillSwitchActive()) throw new HttpError(409, 'Mochi is stopped. Press Resume first.');
     const active = setLiveMode(next);
     const live = getLiveRuntime();
     live.awareness.setActive(active);
@@ -578,7 +472,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     return json(res, 200, { ok: true });
   }
   if (req.method === 'GET' && pathname === '/pc/live/config') {
-    return json(res, 200, { ...getLiveConfig(), active: getLiveMode() });
+    return json(res, 200, { ...getLiveConfig(), active: getLiveMode(), killSwitchActive: isKillSwitchActive() });
   }
   if (req.method === 'POST' && pathname === '/pc/live/config') {
     const body = await readJson(req);
@@ -610,6 +504,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
       patch.controlMode = body.controlMode as InteractionMode;
     }
     const updated = updateLiveConfig(patch);
+    if (patch.controlMode) config.settings?.set({ controlMode: updated.controlMode });
     emitOverlay({ kind: 'config', ...updated });
     return json(res, 200, { ok: true, ...updated });
   }
@@ -624,12 +519,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
       config: getLiveConfig(),
       controllerState: live.controller.getState(),
       steeringQueue: live.controller.peekSteering(),
-      proactivityLevel: live.proactivityLevel,
       handsFreeVoice: live.handsFreeVoice,
       workingMemory: live.memory.get(),
-      undoStack: live.undo.list(),
-      demoRecording: live.recorder.isRecording(),
-      demoStepCount: live.recorder.getSteps().length,
     });
   }
   if (req.method === 'POST' && pathname === '/pc/live/lock') {
@@ -680,21 +571,6 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     live.memory.addConstraint(text);
     return json(res, 200, { ok: true, queue: live.controller.peekSteering() });
   }
-  if (req.method === 'POST' && pathname === '/pc/live/undo') {
-    const live = getLiveRuntime();
-    const result = await live.undo.undoLast();
-    return json(res, 200, result);
-  }
-  if (req.method === 'POST' && pathname === '/pc/live/proactivity') {
-    const body = await readJson(req);
-    const level = body.level as ProactivityLevel;
-    if (!['off', 'on_ask', 'suggestions', 'active'].includes(level)) {
-      throw new HttpError(400, 'invalid proactivity level');
-    }
-    const live = getLiveRuntime();
-    live.proactivityLevel = level;
-    return json(res, 200, { ok: true, proactivityLevel: level });
-  }
   if (req.method === 'GET' && pathname === '/pc/live/permissions') {
     const cfg = (deps.safetyConfig ??= defaultSafetyConfig());
     return json(res, 200, {
@@ -716,27 +592,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
       guide: valid(body.guide) ? body.guide : current.guide,
       control: valid(body.control) ? body.control : current.control,
     };
+    config.settings?.set({ appPermissions: matrix });
     return json(res, 200, { ok: true, app, permission: matrix[app] });
-  }
-  if (req.method === 'POST' && pathname === '/pc/live/demo/start') {
-    const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
-    const name = typeof body.name === 'string' ? body.name : '';
-    return json(res, 200, getLiveRuntime().recorder.start(name));
-  }
-  if (req.method === 'POST' && pathname === '/pc/live/demo/record') {
-    const body = await readJson(req);
-    const tool = body.tool as PcToolName;
-    const args = body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {};
-    return json(res, 200, getLiveRuntime().recorder.recordSemanticStep(tool, args));
-  }
-  if (req.method === 'POST' && pathname === '/pc/live/demo/stop') {
-    return json(res, 200, getLiveRuntime().recorder.stop());
-  }
-  if (req.method === 'POST' && pathname === '/pc/live/demo/save') {
-    const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
-    const name = typeof body.name === 'string' ? body.name : undefined;
-    const saved = getLiveRuntime().recorder.saveToDb(db, name);
-    return json(res, 200, { ok: true, routine: saved });
   }
   // Saved Routines CRUD & replay
   if (req.method === 'GET' && pathname === '/routines') {
@@ -865,6 +722,18 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     config.updater.start({ desktopPid });
     return json(res, 202, { ok: true, restarting: desktopPid ? 'desktop' : 'server' });
   }
+  if (req.method === 'GET' && pathname === '/models') {
+    return json(res, 200, { model: config.model, fixed: Boolean(config.modelStatus), models: await listOllamaModels(config.ollamaUrl) });
+  }
+  if (req.method === 'POST' && pathname === '/model') {
+    const body = await readJson(req);
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    if (!model) throw new HttpError(400, 'model is required');
+    if (config.modelStatus || !config.setModel) throw new HttpError(409, 'This model is set in server/.env.');
+    if (!(await ollamaStatus(config.ollamaUrl, model)).modelInstalled) throw new HttpError(404, `${model} is not installed in Ollama.`);
+    config.setModel(model);
+    return json(res, 200, { ok: true, model });
+  }
   if (req.method === 'GET' && pathname === '/health') {
     const ollama = await (config.modelStatus?.() ?? ollamaStatus(config.ollamaUrl, config.model));
     return json(res, 200, {
@@ -946,9 +815,20 @@ function pruneExpired(map: Map<string, number>, now = Date.now()) {
     if (typeof body.text !== 'string' || !body.text.trim()) throw new HttpError(400, 'text is required');
     const images = Array.isArray(body.images) ? body.images.filter((i): i is string => typeof i === 'string') : undefined;
     const threadId = typeof body.threadId === 'string' ? body.threadId : undefined;
+    const run = startRun(typeof body.runId === 'string' ? body.runId : undefined);
     startSse(res);
-    await runChat(deps, { threadId, text: body.text, images }, (e) => sse(res, e));
+    try {
+      await runChat(deps, { threadId, text: body.text, images }, (e) => sse(res, e), run.signal);
+    } finally {
+      run.end();
+    }
     return void res.end();
+  }
+  // Closing the chat doesn't end the work, because a phone going to sleep closes it too. This does.
+  if (req.method === 'POST' && pathname === '/chat/stop') {
+    const body = await readJson(req);
+    if (typeof body.runId !== 'string' || !body.runId) throw new HttpError(400, 'runId is required');
+    return json(res, 200, { ok: true, stopped: stopRuns(body.runId) > 0 });
   }
   if (req.method === 'GET' && pathname === '/threads') {
     return json(res, 200, db.prepare('SELECT id, title, created_at, updated_at FROM threads ORDER BY updated_at DESC').all());
@@ -956,7 +836,7 @@ function pruneExpired(map: Map<string, number>, now = Date.now()) {
   if (req.method === 'GET' && parts[0] === 'threads' && parts.length === 2) {
     const thread = db.prepare('SELECT id, title, created_at, updated_at FROM threads WHERE id = ?').get(parts[1]);
     if (!thread) throw new HttpError(404, 'thread not found');
-    return json(res, 200, { ...thread, messages: getMessages(db, parts[1]) });
+    return json(res, 200, { ...thread, messages: threadView(db, parts[1]) });
   }
   if (req.method === 'DELETE' && parts[0] === 'threads' && parts.length === 2) {
     const threadId = parts[1];
@@ -989,50 +869,14 @@ function pruneExpired(map: Map<string, number>, now = Date.now()) {
     const row = db.prepare('SELECT status FROM approvals WHERE id = ?').get(parts[1]) as { status: string } | undefined;
     if (!row) throw new HttpError(404, 'approval not found');
     if (row.status !== 'pending') throw new HttpError(409, `approval already ${row.status}`);
+    const run = startRun(typeof body.runId === 'string' ? body.runId : undefined);
     startSse(res);
-    await resumeApprovalAndSyncTask(deps, parts[1], body.approve, (e) => sse(res, e));
+    try {
+      await resumeApproval(deps, parts[1], body.approve, (e) => sse(res, e), run.signal);
+    } finally {
+      run.end();
+    }
     return void res.end();
-  }
-  if (req.method === 'GET' && pathname === '/tasks') {
-    return json(res, 200, listTasks(db));
-  }
-  if (req.method === 'POST' && pathname === '/tasks') {
-    const body = await readJson(req);
-    if (typeof body.title !== 'string' || !body.title.trim()) throw new HttpError(400, 'title is required');
-    if (typeof body.prompt !== 'string' || !body.prompt.trim()) throw new HttpError(400, 'prompt is required');
-    return json(res, 202, startBackgroundTask(deps, body.title.trim(), body.prompt.trim()));
-  }
-  if (req.method === 'POST' && parts[0] === 'tasks' && parts[2] === 'cancel' && parts.length === 3) {
-    return json(res, 200, cancelTask(db, parts[1]));
-  }
-  if (req.method === 'GET' && pathname === '/artifacts') {
-    return json(
-      res,
-      200,
-      db.prepare('SELECT id, thread_id, title, kind, content, created_at FROM artifacts ORDER BY created_at DESC').all(),
-    );
-  }
-  if (req.method === 'POST' && pathname === '/artifacts') {
-    const body = await readJson(req);
-    if (typeof body.title !== 'string' || !body.title.trim()) throw new HttpError(400, 'title is required');
-    if (typeof body.content !== 'string') throw new HttpError(400, 'content is required');
-    const id = crypto.randomUUID();
-    const kind = typeof body.kind === 'string' && body.kind.trim() ? body.kind.trim() : 'note';
-    const created_at = Date.now();
-    db.prepare('INSERT INTO artifacts (id, thread_id, title, kind, content, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-      id,
-      null,
-      body.title.trim(),
-      kind,
-      body.content,
-      created_at,
-    );
-    return json(res, 201, { id, thread_id: null, title: body.title.trim(), kind, content: body.content, created_at });
-  }
-  if (req.method === 'DELETE' && parts[0] === 'artifacts' && parts.length === 2) {
-    const resDel = db.prepare('DELETE FROM artifacts WHERE id = ?').run(parts[1]);
-    if (resDel.changes === 0) throw new HttpError(404, 'artifact not found');
-    return json(res, 200, { deleted: true, id: parts[1] });
   }
   if (req.method === 'GET' && pathname === '/memory') {
     const rows = db.prepare('SELECT key, value, updated_at FROM memory ORDER BY updated_at DESC, key ASC').all() as Array<{
@@ -1063,101 +907,6 @@ function pruneExpired(map: Map<string, number>, now = Date.now()) {
   if (req.method === 'DELETE' && parts[0] === 'reminders' && parts.length === 2) {
     deleteReminder(db, parts[1]);
     return json(res, 200, { deleted: true, id: parts[1] });
-  }
-  if (req.method === 'GET' && pathname === '/goals') {
-    return json(res, 200, listGoals(db));
-  }
-  if (req.method === 'POST' && pathname === '/goals') {
-    const body = await readJson(req);
-    if (typeof body.title !== 'string') throw new HttpError(400, 'title is required');
-    const steps = Array.isArray(body.steps) ? body.steps.filter((s): s is string => typeof s === 'string') : [];
-    return json(res, 201, createGoal(db, body.title, steps));
-  }
-  if (req.method === 'POST' && parts[0] === 'goals' && parts[2] === 'steps' && parts.length === 4) {
-    const body = await readJson(req);
-    if (typeof body.done !== 'boolean') throw new HttpError(400, 'done must be a boolean');
-    return json(res, 200, updateGoalStep(db, parts[1], Number(parts[3]), body.done));
-  }
-  if (req.method === 'DELETE' && parts[0] === 'goals' && parts.length === 2) {
-    deleteGoal(db, parts[1]);
-    return json(res, 200, { deleted: true, id: parts[1] });
-  }
-  if (req.method === 'POST' && pathname === '/documents') {
-    const body = await readJson(req);
-    if (typeof body.filename !== 'string') throw new HttpError(400, 'filename is required');
-    if (typeof body.text !== 'string') throw new HttpError(400, 'text is required');
-    return json(res, 201, saveUploadedDocument(db, body.filename, body.text));
-  }
-  if (req.method === 'GET' && pathname === '/activity') {
-    const logFile = deps.auditLogPath ?? join(process.cwd(), 'logs', 'actions.log');
-    const actions = existsSync(logFile)
-      ? readFileSync(logFile, 'utf8')
-          .split(/\r?\n/)
-          .filter(Boolean)
-          .slice(-50)
-          .reverse()
-          .map((line) => {
-            try {
-              return JSON.parse(line);
-            } catch {
-              return { raw: line };
-            }
-          })
-      : [];
-    const approvals = (
-      db
-        .prepare('SELECT id, thread_id, tool, args, status, created_at, decided_at FROM approvals ORDER BY created_at DESC LIMIT 50')
-        .all() as Array<Record<string, unknown> & { args: string }>
-    ).map((r) => ({ ...r, args: JSON.parse(r.args) }));
-    return json(res, 200, { actions, approvals });
-  }
-  if (req.method === 'GET' && pathname === '/proactive/feed') {
-    return json(res, 200, listProactiveFeed(db));
-  }
-  if (req.method === 'POST' && pathname === '/proactive/briefing') {
-    const item = await runMorningBriefing(deps);
-    return json(res, 200, item);
-  }
-  if (req.method === 'POST' && pathname === '/proactive/scan') {
-    const scan = await runConflictWatcher(deps);
-    return json(res, 200, scan);
-  }
-  if (req.method === 'POST' && parts[0] === 'api' && parts[1] === 'actions' && parts.length === 4) {
-    const actionId = parts[2];
-    const verb = parts[3];
-    if (verb === 'execute') {
-      const row = db
-        .prepare('SELECT id, thread_id, tool, args, status FROM approvals WHERE id = ?')
-        .get(actionId) as { id: string; thread_id: string; tool: string; args: string; status: string } | undefined;
-      if (!row) throw new HttpError(404, 'action not found');
-      if (row.status !== 'pending') throw new HttpError(409, `action already ${row.status}`);
-      const tool = findTool(row.tool);
-      if (!tool) throw new HttpError(400, `unknown tool ${row.tool}`);
-      db.prepare('UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?').run('approved', Date.now(), actionId);
-      const result = await runGatedTool(tool, JSON.parse(row.args) as Record<string, unknown>, {
-        db,
-        threadId: row.thread_id,
-        pcAdapter: deps.pcAdapter,
-        safetyConfig: deps.safetyConfig,
-        auditLogPath: deps.auditLogPath,
-        approved: true,
-      });
-      db.prepare("UPDATE proactive_feed SET status = 'executed' WHERE action_id = ?").run(actionId);
-      return json(res, 200, { ok: true, id: actionId, status: 'executed', result });
-    }
-    if (verb === 'dismiss') {
-      const approval = db.prepare('SELECT status FROM approvals WHERE id = ?').get(actionId) as
-        | { status: string }
-        | undefined;
-      if (approval && approval.status === 'pending') {
-        db.prepare('UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?').run('denied', Date.now(), actionId);
-      }
-      const feedRes = db
-        .prepare("UPDATE proactive_feed SET status = 'dismissed' WHERE id = ? OR action_id = ?")
-        .run(actionId, actionId);
-      if (!approval && feedRes.changes === 0) throw new HttpError(404, 'action not found');
-      return json(res, 200, { ok: true, id: actionId, status: 'dismissed' });
-    }
   }
   throw new HttpError(404, 'not found');
 }

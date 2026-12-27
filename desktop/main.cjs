@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, powerMonitor, screen, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const http = require('node:http');
@@ -405,8 +405,32 @@ function sendToOverlay(ov, ev) {
   }
 }
 
+async function openMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) await createWindow();
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+/** A Windows notification. It goes through the tray icon, which works without installing Mochi as an app. */
+function notify(title, message) {
+  if (process.platform === 'win32' && tray) {
+    tray.displayBalloon({ title, content: message || title, icon: loadAppIcon(), largeIcon: false });
+    return;
+  }
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body: message, icon: loadAppIcon() });
+  n.on('click', () => void openMainWindow());
+  n.show();
+}
+
 function forwardOverlayEvent(ev) {
   if (!ev || typeof ev !== 'object') return;
+  if (ev.kind === 'kill') return;
+  if (ev.kind === 'notify') {
+    notify(String(ev.title || 'Mochi'), String(ev.message || ''));
+    return;
+  }
   if (ev.kind === 'config') {
     // Only move the Live Bar when the config event explicitly carries a new displayIndex AND
     // the display actually differs AND the bar is not just syncing from an unrelated mode change.
@@ -575,7 +599,7 @@ function scheduleOverlayReconnect() {
   }, 2000);
 }
 
-function postServerAction(pathname, body = {}) {
+function postServerAction(pathname, body = {}, onStatus) {
   const token = getDeviceToken();
   const payload = JSON.stringify(body);
   const req = http.request(
@@ -588,7 +612,10 @@ function postServerAction(pathname, body = {}) {
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
     },
-    (res) => res.resume(),
+    (res) => {
+      res.resume();
+      onStatus?.(res.statusCode);
+    },
   );
   req.on('error', () => {});
   req.end(payload);
@@ -657,6 +684,15 @@ function syncDisplayLayout() {
   }
 }
 
+/** The emergency stop stays on until someone presses Resume, so talking to Mochi can't lift it by accident. */
+function startLive(bar) {
+  postServerAction('/pc/live/toggle', { active: true }, (status) => {
+    if (status !== 409) return;
+    if (!bar.isDestroyed()) bar.hide();
+    notify('Mochi is stopped', 'Open Mochi and press Resume first.');
+  });
+}
+
 function toggleLiveBar() {
   const bar = createLiveBarWindow();
   const nextActive = !bar.isVisible();
@@ -668,10 +704,11 @@ function toggleLiveBar() {
       bar.show();
       bar.focus();
     }
+    startLive(bar);
   } else {
     bar.hide();
+    postServerAction('/pc/live/toggle', { active: false });
   }
-  postServerAction('/pc/live/toggle', { active: nextActive });
 }
 
 function toggleLiveVoiceFromShortcut() {
@@ -693,7 +730,7 @@ function toggleLiveVoiceFromShortcut() {
       postServerAction('/pc/live/config', { displayIndex: idx, displayBounds: bounds });
     }
     bar.showInactive();
-    postServerAction('/pc/live/toggle', { active: true });
+    startLive(bar);
   }
   const trigger = () => {
     if (!bar.isDestroyed()) {
@@ -717,11 +754,7 @@ function createTray() {
     Menu.buildFromTemplate([
       {
         label: 'Open Mochi',
-        click: async () => {
-          if (!mainWindow) await createWindow();
-          mainWindow.show();
-          mainWindow.focus();
-        },
+        click: () => void openMainWindow(),
       },
       {
         label: 'Toggle Mochi Live (Alt+Space)',
@@ -753,6 +786,7 @@ function createTray() {
       },
     ]),
   );
+  tray.on('balloon-click', () => void openMainWindow());
   tray.on('click', async () => {
     if (!mainWindow) {
       await createWindow();

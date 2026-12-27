@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
-  BadgeCheck,
   Calendar,
+  Check,
   Download,
   Loader2,
   Lock,
@@ -17,17 +17,15 @@ import { UpdateSection } from './UpdateSection';
 import { BRAND } from '../brand';
 import { Fold, FoldGroup } from './Fold';
 import { Page, PageTitle } from './ui';
-import { checkServerHealth } from '../lib/agentClient';
+import { checkServerHealth, fetchServerModels, setServerModel } from '../lib/agentClient';
 import { fetchModels, testConnection } from '../lib/ollama';
-import type { AppSettings, FlavourTheme, HardwareStats, OllamaModel } from '../types';
+import type { AppSettings, ConnectionStatus, FlavourTheme, OllamaModel } from '../types';
 
 export interface SettingsViewProps {
   settings: AppSettings;
-  hardware: HardwareStats;
-  models: OllamaModel[];
+  connection: ConnectionStatus;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
-  onUpdateHardware: (patch: Partial<HardwareStats>) => void;
-  onUpdateModels: (models: OllamaModel[]) => void;
+  onConnection: (next: ConnectionStatus) => void;
 }
 
 interface BeforeInstallPromptEvent extends Event {
@@ -97,29 +95,17 @@ function ToggleSwitch({
   );
 }
 
-function formatModelMeta(model?: OllamaModel): string {
-  if (!model) return '';
-  const parts: string[] = [];
-  if (model.parameterSize) {
-    parts.push(
-      /param/i.test(model.parameterSize)
-        ? model.parameterSize
-        : `${model.parameterSize} parameters`,
-    );
-  }
-  if (typeof model.vramGb === 'number') {
-    parts.push(`${model.vramGb} GB VRAM`);
-  }
-  return parts.length > 0 ? `(${parts.join(' • ')})` : '';
+/** "14B, 8.6 GB" */
+function modelMeta(model?: OllamaModel): string {
+  const size = model?.sizeBytes ? `${(model.sizeBytes / 1024 ** 3).toFixed(1)} GB` : '';
+  return [model?.parameterSize, size].filter(Boolean).join(', ');
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
-  hardware,
-  models,
+  connection,
   onUpdateSettings,
-  onUpdateHardware,
-  onUpdateModels,
+  onConnection,
 }) => {
   const [testing, setTesting] = useState(false);
   const [testFeedback, setTestFeedback] = useState<{ ok: boolean; message: string } | null>(null);
@@ -130,7 +116,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     calendarConfigured?: boolean;
     ntfyConfigured?: boolean;
   } | null>(null);
-  const [listOpen, setListOpen] = useState(true);
+  const [models, setModels] = useState<OllamaModel[]>([]);
+  const [modelFixed, setModelFixed] = useState(false);
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelError, setModelError] = useState<string | null>(null);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [installStatus, setInstallStatus] = useState<string | null>(null);
@@ -276,10 +265,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
 
-  const selectedModel =
-    models.find((m) => m.name === settings.model) ?? { name: settings.model };
-  const otherModels = models.filter((m) => m.name !== settings.model);
-  const selectedMeta = formatModelMeta(selectedModel);
+  // What is really installed: asked of the server, or of Ollama itself when there is no server
+  useEffect(() => {
+    let active = true;
+    const list = settings.useAgentServer
+      ? fetchServerModels(settings.agentServerUrl, settings.deviceToken).then((r) => {
+          if (active) setModelFixed(r.fixed);
+          return r.models;
+        })
+      : fetchModels(settings.host);
+    void list.then((found) => active && setModels(found)).catch(() => active && setModels([]));
+    return () => {
+      active = false;
+    };
+  }, [settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, settings.host]);
 
   const handleTestConnection = async () => {
     const trimmedHost = settings.host.trim();
@@ -289,16 +288,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setTestFeedback(null);
     try {
       const result = await testConnection(trimmedHost);
-      onUpdateHardware({
-        connected: result.ok,
-        pingMs: result.ok ? result.pingMs : null,
-        ...(result.version ? { ollamaVersion: result.version } : {}),
-      });
+      onConnection({ connected: result.ok, pingMs: result.ok ? result.pingMs : null, ollamaVersion: result.version });
 
       if (result.ok) {
         const fetched = await fetchModels(trimmedHost).catch(() => []);
         if (fetched.length > 0) {
-          onUpdateModels(fetched);
+          setModels(fetched);
         }
         setTestFeedback({
           ok: true,
@@ -314,7 +309,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         });
       }
     } catch (err) {
-      onUpdateHardware({ connected: false, pingMs: null });
+      onConnection({ connected: false, pingMs: null });
       setTestFeedback({
         ok: false,
         message: err instanceof Error ? err.message : 'Connection failed',
@@ -358,10 +353,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleSelectModel = (model: OllamaModel) => {
-    onUpdateSettings({ model: model.name });
-    if (typeof model.vramGb === 'number') {
-      onUpdateHardware({ vramUsedGb: model.vramGb });
+  const handleSelectModel = async (name: string) => {
+    if (name === settings.model || modelBusy) return;
+    setModelBusy(true);
+    setModelError(null);
+    try {
+      if (settings.useAgentServer) await setServerModel(settings.agentServerUrl, settings.deviceToken, name);
+      onUpdateSettings({ model: name });
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : 'Could not switch the model');
+    } finally {
+      setModelBusy(false);
     }
   };
 
@@ -418,7 +420,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       <FoldGroup title="This PC">
-        <Fold title="Connection" value={hardware.connected ? 'Connected' : 'Offline'}>
+        <Fold title="Connection" value={connection.connected ? 'Connected' : 'Offline'}>
 
             <label
               htmlFor="ollama-host-input"
@@ -439,14 +441,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               />
               <span
                 className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-[13px] font-medium ${
-                  hardware.connected
+                  connection.connected
                     ? 'bg-[var(--ok-soft)] text-[var(--ok)]'
                     : 'bg-[var(--danger-soft)] text-[var(--danger)]'
                 }`}
               >
-                {hardware.connected
-                  ? hardware.pingMs !== null
-                    ? `Connected, ${hardware.pingMs} ms`
+                {connection.connected
+                  ? connection.pingMs !== null
+                    ? `Connected, ${connection.pingMs} ms`
                     : 'Connected'
                   : 'Offline'}
               </span>
@@ -504,48 +506,38 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             )}
           </Fold>
 <Fold title="Model" value={settings.model}>
-
-            <button
-              type="button"
-              onClick={() => setListOpen((prev) => !prev)}
-              aria-expanded={listOpen}
-              className="w-full flex items-center justify-between gap-2 rounded-xl bg-[var(--bg-surface-soft)] border border-[var(--border-soft)] px-3 py-2.5 text-left transition-colors hover:brightness-95"
-            >
-              <div className="min-w-0 truncate text-[15px]">
-                <span className="font-medium text-[var(--ink-primary)]">
-                  {selectedModel.name}
-                </span>
-                {selectedMeta && (
-                  <span className="ml-1.5 text-[13px] text-[var(--ink-muted)]">
-                    {selectedMeta}
-                  </span>
-                )}
-              </div>
-              <BadgeCheck className="h-4 w-4 shrink-0 fill-[var(--accent)] text-[var(--accent-ink)]" />
-            </button>
-
-            {listOpen && otherModels.length > 0 && (
-              <div className="mt-1.5 overflow-hidden rounded-xl border border-[var(--border-soft)] bg-[var(--bg-canvas)]">
-                {otherModels.map((model) => {
-                  const meta = formatModelMeta(model);
-                  return (
-                    <button
-                      key={model.name}
-                      type="button"
-                      onClick={() => handleSelectModel(model)}
-                      className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-left text-[15px] text-[var(--ink-primary)] hover:bg-[var(--bg-surface-soft)] transition-colors"
-                    >
-                      <span className="truncate">{model.name}</span>
-                      {meta && (
-                        <span className="shrink-0 text-[13px] text-[var(--ink-muted)]">
-                          {model.parameterSize ?? ''}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+            {models.length > 0 && !modelFixed && (
+              <div role="radiogroup" aria-label="Model" className="overflow-hidden rounded-xl border border-[var(--border-soft)]">
+                {models.map((model) => (
+                  <button
+                    key={model.name}
+                    type="button"
+                    role="radio"
+                    aria-checked={model.name === settings.model}
+                    disabled={modelBusy}
+                    onClick={() => void handleSelectModel(model.name)}
+                    className={`flex min-h-11 w-full items-center gap-3 px-3.5 py-2 text-left text-[15px] transition-colors disabled:opacity-60 ${
+                      model.name === settings.model ? 'bg-[var(--bg-surface-soft)]' : 'hover:bg-[var(--bg-surface-soft)]'
+                    }`}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{model.name}</span>
+                    <span className="shrink-0 text-[13px] tabular-nums text-[var(--ink-muted)]">{modelMeta(model)}</span>
+                    <Check
+                      className={`h-4 w-4 shrink-0 text-[var(--accent)] ${model.name === settings.model ? '' : 'invisible'}`}
+                      strokeWidth={2}
+                    />
+                  </button>
+                ))}
               </div>
             )}
+            <p className="mt-2 text-[13px] leading-5 text-[var(--ink-muted)]">
+              {modelFixed
+                ? 'This model is set in server/.env.'
+                : models.length > 0
+                  ? 'Every model installed in Ollama. The one you pick is used on all your devices.'
+                  : 'Could not read the list of installed models. Check that Ollama is running.'}
+            </p>
+            {modelError && <p className="mt-1 text-[13px] text-[var(--danger)]">{modelError}</p>}
 
             <div className="mt-3.5 flex items-center justify-between gap-3">
               <span className="text-[15px] text-[var(--ink-primary)]">
@@ -784,33 +776,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <PhoneSection agentServerUrl={settings.agentServerUrl} deviceToken={settings.deviceToken} />
           </Fold>
         )}
-        <Fold title="Hardware" value={hardware.gpuName}>
-
-            <dl className="space-y-1.5 text-[14px]">
-              <div className="flex items-center justify-between gap-4">
-                <dt className="text-[var(--ink-muted)]">Graphics card</dt>
-                <dd className="text-right text-[var(--ink-primary)]">{hardware.gpuName}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <dt className="text-[var(--ink-muted)]">Graphics memory</dt>
-                <dd className="text-right text-[var(--ink-primary)]">
-                  {hardware.vramUsedGb} GB / {hardware.vramTotalGb} GB
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <dt className="text-[var(--ink-muted)]">Speed</dt>
-                <dd className="text-right text-[var(--ink-primary)]">
-                  ~{hardware.tokensPerSec} tok/s
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <dt className="text-[var(--ink-muted)]">Connection</dt>
-                <dd className="text-right text-[var(--ink-primary)]">
-                  {hardware.connectionMode}
-                </dd>
-              </div>
-            </dl>
-          </Fold>
 
       </FoldGroup>
 
@@ -851,19 +816,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onUpdateSettings({ streamResponses })
                   }
                   label="Show replies as they are written"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-[15px] text-[var(--ink-primary)]">
-                  Read files on this device
-                </span>
-                <ToggleSwitch
-                  checked={settings.localFileAccess}
-                  onChange={(localFileAccess) =>
-                    onUpdateSettings({ localFileAccess })
-                  }
-                  label="Read files on this device"
                 />
               </div>
             </div>
@@ -982,7 +934,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       </FoldGroup>
 
-      <p className="mt-6 px-1 text-[14px] text-[var(--ink-muted)]">Ollama {hardware.ollamaVersion}</p>
+      {connection.ollamaVersion && (
+        <p className="mt-6 px-1 text-[14px] text-[var(--ink-muted)]">Ollama {connection.ollamaVersion}</p>
+      )}
     </Page>
   );
 };

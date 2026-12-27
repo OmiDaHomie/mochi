@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AppPermissionDecision, AppPermissionEntry, AppPermissionMatrix } from '../live/types.ts';
-import { getLiveConfig } from './overlayBus.ts';
+import { emitOverlay, getLiveConfig } from './overlayBus.ts';
 import { normalizeAppKey, resolveAppSpec } from './platform.ts';
 
 export type PcToolName =
@@ -147,10 +147,13 @@ export function defaultSafetyConfig(): SafetyConfig {
   };
 }
 
+/** What an approval card says. `detail` is the exact text, keys or value, when there is one. */
 export function describePcAction(
   tool: PcToolName,
   args: Record<string, unknown>,
-): { question: string; action: string } {
+  window?: { app: string; title: string },
+): { question: string; action: string; detail?: string } {
+  const where = window ? `"${window.title || window.app}"` : 'the active window';
   const friendlyApp = (raw: unknown) => {
     const s = String(raw ?? '').trim();
     if (!s) return 'that app';
@@ -180,13 +183,16 @@ export function describePcAction(
       return { question: `Do you want to search for "${q}"?`, action: `Search your browser for "${q}"` };
     }
     case 'type_text':
-      return { question: 'Do you want me to type into the active window?', action: 'Type text into the active window' };
+      return { question: `Do you want me to type this into ${where}?`, action: `Type into ${where}`, detail: String(args.text ?? '') };
     case 'press_keys':
-      return { question: 'Do you want me to send a keyboard shortcut?', action: 'Press a shortcut in the active window' };
+      return {
+        question: `Do you want me to press these keys in ${where}?`,
+        action: `Press ${readableKeys(String(args.keys ?? ''))} in ${where}`,
+      };
     case 'click':
-      return { question: 'Do you want me to click on your screen?', action: 'Click on your Home PC screen' };
+      return { question: 'Do you want me to click on your screen?', action: `Click at ${args.x}, ${args.y} in ${where}` };
     case 'move_mouse':
-      return { question: 'Do you want me to move the cursor?', action: 'Move the mouse cursor on your Home PC' };
+      return { question: 'Do you want me to move the cursor?', action: `Move the mouse cursor to ${args.x}, ${args.y}` };
     case 'screenshot':
       return { question: 'Do you want me to take a screenshot?', action: 'Save a screenshot to your workspace' };
     case 'media_control':
@@ -198,7 +204,7 @@ export function describePcAction(
     case 'clipboard_read':
       return { question: 'Do you want me to read your clipboard?', action: 'Read text from your clipboard' };
     case 'clipboard_write':
-      return { question: 'Do you want me to copy text to your clipboard?', action: 'Copy text to your clipboard' };
+      return { question: 'Do you want me to copy this to your clipboard?', action: 'Copy text to your clipboard', detail: String(args.text ?? '') };
     case 'list_files': {
       const folder = String(args.folder ?? 'Desktop');
       return { question: `Do you want me to list files in ${folder}?`, action: `List files in ${folder}` };
@@ -213,7 +219,7 @@ export function describePcAction(
       return { question: 'Do you want me to check what is under your mouse cursor?', action: 'Read UI element under your cursor' };
     case 'click_element': {
       const target = String(args.target ?? 'that control').trim();
-      return { question: `Do you want me to click "${target}"?`, action: `Click "${target}" in the active window` };
+      return { question: `Do you want me to click "${target}"?`, action: `Click "${target}" in ${where}` };
     }
     case 'annotate_screen': {
       const label = String(args.label ?? 'here').trim();
@@ -222,6 +228,15 @@ export function describePcAction(
     default:
       return { question: 'Do you want me to go ahead?', action: 'Run action on your Home PC' };
   }
+}
+
+/** "^+s{ENTER}" as "Ctrl+Shift+S, Enter". */
+export function readableKeys(raw: string): string {
+  const names: Record<string, string> = { '^': 'Ctrl', '+': 'Shift', '%': 'Alt' };
+  const chords = parseSendKeys(raw).map(({ mods, key }) =>
+    [...['^', '%', '+'].filter((m) => mods.has(m)).map((m) => names[m]), key.charAt(0).toUpperCase() + key.slice(1)].join('+'),
+  );
+  return chords.join(', ') || raw;
 }
 
 /** Shortcuts Mochi must never send, whatever else is held down with them. */
@@ -494,11 +509,13 @@ let killController = new AbortController();
 export function triggerKillSwitch(): void {
   killSwitchActive = true;
   killController.abort(new Error('Global kill switch triggered'));
+  emitOverlay({ kind: 'kill', active: true });
 }
 
 export function resetKillSwitch(): void {
   killSwitchActive = false;
   killController = new AbortController();
+  emitOverlay({ kind: 'kill', active: false });
 }
 
 export function isKillSwitchActive(): boolean {

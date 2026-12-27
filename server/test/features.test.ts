@@ -65,7 +65,7 @@ describe('flattened emit_card & auto memory extraction', () => {
     const events: AgentEvent[] = [];
     const res = await runChat(
       { db, chat: chatHandler },
-      { text: 'I prefer window seats and I live in Lisbon. Give me a morning checklist.' },
+      { text: 'I live in Lisbon. Give me a morning checklist.' },
       (e) => events.push(e),
     );
     expect(res.status).toBe('complete');
@@ -126,7 +126,7 @@ describe('searchWeb & untrusted web escalation', () => {
   });
 });
 
-describe('reminders, goals, documents, and activity routes', () => {
+describe('reminder routes', () => {
   it('manages reminders CRUD and processes due reminders', async () => {
     const postRes = await fetch(`${base}/reminders`, {
       method: 'POST',
@@ -149,64 +149,5 @@ describe('reminders, goals, documents, and activity routes', () => {
     const del = await fetch(`${base}/reminders/${created.id}`, { method: 'DELETE', headers: auth });
     expect(del.status).toBe(200);
     expect((await fetch(`${base}/reminders/${created.id}`, { method: 'DELETE', headers: auth })).status).toBe(404);
-  });
-
-  it('manages goals lifecycle and auto-completes when all steps are done', async () => {
-    const createRes = await fetch(`${base}/goals`, {
-      method: 'POST',
-      headers: auth,
-      body: JSON.stringify({ title: 'Ship v1', steps: ['Write tests', 'Tag release'] }),
-    });
-    expect(createRes.status).toBe(201);
-    const goal = await createRes.json();
-    expect(goal.status).toBe('active');
-
-    await fetch(`${base}/goals/${goal.id}/steps/0`, { method: 'POST', headers: auth, body: JSON.stringify({ done: true }) });
-    const step2 = await fetch(`${base}/goals/${goal.id}/steps/1`, {
-      method: 'POST',
-      headers: auth,
-      body: JSON.stringify({ done: true }),
-    });
-    expect(step2.status).toBe(200);
-    expect((await step2.json()).status).toBe('done');
-
-    const goals = await (await fetch(`${base}/goals`, { headers: auth })).json();
-    expect(goals.some((g: { id: string }) => g.id === goal.id)).toBe(true);
-
-    expect((await fetch(`${base}/goals/${goal.id}`, { method: 'DELETE', headers: auth })).status).toBe(200);
-  });
-
-  it('uploads valid documents to artifacts and enforces type/size limits', async () => {
-    const okRes = await fetch(`${base}/documents`, {
-      method: 'POST',
-      headers: auth,
-      body: JSON.stringify({ filename: 'notes.md', text: '# Lisbon\nQuiet cafes' }),
-    });
-    expect(okRes.status).toBe(201);
-    const doc = await okRes.json();
-    expect(doc.kind).toBe('document');
-
-    const badExt = await fetch(`${base}/documents`, {
-      method: 'POST',
-      headers: auth,
-      body: JSON.stringify({ filename: 'run.exe', text: 'nope' }),
-    });
-    expect(badExt.status).toBe(400);
-
-    const tooBig = await fetch(`${base}/documents`, {
-      method: 'POST',
-      headers: auth,
-      body: JSON.stringify({ filename: 'big.txt', text: 'a'.repeat(17_000) }),
-    });
-    expect(tooBig.status).toBe(413);
-  });
-
-  it('returns parsed audit log actions and approvals from GET /activity', async () => {
-    const res = await fetch(`${base}/activity`, { headers: auth });
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.actions).toHaveLength(1);
-    expect(body.actions[0].tool).toBe('clock');
-    expect(Array.isArray(body.approvals)).toBe(true);
   });
 });

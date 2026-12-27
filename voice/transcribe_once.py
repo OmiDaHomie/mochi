@@ -173,7 +173,7 @@ def emit_json(payload: dict[str, Any]) -> None:
 
 
 def run_worker(model_name: str = DEFAULT_WHISPER_MODEL) -> int:
-    """Persistent warm worker: loads Whisper once and serves `listen`, `start`, and `stop` over stdin."""
+    """Persistent warm worker: loads Whisper once and serves `start` and `stop` over stdin."""
     import threading
 
     import numpy as np
@@ -258,19 +258,6 @@ def run_worker(model_name: str = DEFAULT_WHISPER_MODEL) -> int:
                 print(f"transcribe_once stop error: {exc}", file=sys.stderr, flush=True)
                 emit_json({"ok": False, "error": str(exc)})
             continue
-        if cmd == "listen":
-            try:
-                audio, peak_rms = record_once()
-                if audio is None or len(audio) < int(DEFAULT_SAMPLE_RATE * 0.25):
-                    emit_json({"ok": False, "error": f"No speech detected (peak={peak_rms:.3f})."})
-                else:
-                    emit_json(transcribe_audio(audio, model_name=model_name, model_factory=lambda _: model))
-            except Exception as exc:
-                print(f"transcribe_once worker error: {exc}", file=sys.stderr, flush=True)
-                emit_json({"ok": False, "error": str(exc)})
-                # Exit on audio/PortAudio errors so server respawns a fresh device session next call.
-                if "portaudio" in type(exc).__name__.lower() or "stream" in str(exc).lower() or "device" in str(exc).lower():
-                    return 1
     return 0
 
 

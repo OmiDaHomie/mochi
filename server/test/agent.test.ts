@@ -114,7 +114,7 @@ describe('agent loop', () => {
     const r = await runChat({ db, chat }, { text: 'loop' }, () => {});
     expect(r.status).toBe('complete');
     expect(calls.map((c) => c.tools)).toEqual([...Array(MAX_TOOL_STEPS).fill(true), false]);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM tasks').get()).toEqual({ n: MAX_TOOL_STEPS });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_tasks').get()).toEqual({ n: MAX_TOOL_STEPS });
   });
 
   it('extracts say from JSON with stray trailing quote or truncation without leaking raw JSON', async () => {

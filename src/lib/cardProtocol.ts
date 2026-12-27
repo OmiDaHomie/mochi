@@ -69,6 +69,8 @@ export interface ApprovalCard {
   id: string;
   action: string;
   detail: string;
+  /** Set once someone has answered. */
+  decided?: 'approved' | 'denied';
 }
 
 export interface TaskProgressStep {
@@ -234,7 +236,8 @@ function validateCard(value: unknown): Card | null {
       const action = asNonEmptyString(value.action);
       const detail = asNonEmptyString(value.detail);
       if (!id || !action || !detail) return null;
-      return { type: 'approval', id, action, detail };
+      const decided = value.decided === 'approved' || value.decided === 'denied' ? value.decided : undefined;
+      return { type: 'approval', id, action, detail, ...(decided ? { decided } : {}) };
     }
 
     case 'task-progress': {

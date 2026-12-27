@@ -1,17 +1,10 @@
-export interface NtfyAction {
-  action: 'http' | 'view';
-  label: string;
-  url: string;
-  method?: string;
-  clear?: boolean;
-}
+import { emitOverlay } from './pc/overlayBus.ts';
 
 export interface NtfyNotificationInput {
   serverUrl?: string;
   topic?: string;
   title: string;
   message: string;
-  actions?: NtfyAction[];
   fetchFn?: typeof fetch;
 }
 
@@ -25,22 +18,10 @@ export function isNtfyConfigured(env: NodeJS.ProcessEnv = process.env): boolean 
   return Boolean(env.NTFY_TOPIC?.trim());
 }
 
-export function buildProactiveActions(publicBaseUrl: string, actionId: string, threadId: string): NtfyAction[] {
-  const base = publicBaseUrl.replace(/\/+$/, '');
-  return [
-    {
-      action: 'http',
-      label: 'Approve Reschedule',
-      url: `${base}/api/actions/${encodeURIComponent(actionId)}/execute`,
-      method: 'POST',
-      clear: true,
-    },
-    {
-      action: 'view',
-      label: 'Open in Mochi',
-      url: `${base}/?thread=${encodeURIComponent(threadId)}`,
-    },
-  ];
+/** Shows a notification on the PC and in any open Mochi, and sends it to the phone through ntfy when that is set up. */
+export async function notifyPerson(input: NtfyNotificationInput): Promise<NtfyResult> {
+  emitOverlay({ kind: 'notify', title: input.title, message: input.message });
+  return sendNtfyNotification(input);
 }
 
 export async function sendNtfyNotification(input: NtfyNotificationInput): Promise<NtfyResult> {
@@ -54,7 +35,6 @@ export async function sendNtfyNotification(input: NtfyNotificationInput): Promis
     topic,
     title: input.title,
     message: input.message,
-    ...(input.actions?.length ? { actions: input.actions } : {}),
   };
 
   try {

@@ -188,6 +188,13 @@
         text-overflow: ellipsis;
         white-space: nowrap;
       }
+      .status-text.question {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        overflow-y: auto;
+        max-height: 34px;
+        text-overflow: clip;
+      }
       .pill-btn {
         border: 1px solid rgba(241, 231, 212, 0.2);
         background: rgba(255, 255, 255, 0.08);
@@ -275,7 +282,7 @@
         act: 'Act',
       };
       const MODE_HINTS = {
-        observe: 'Observe mode: read & OCR only',
+        observe: 'Observe mode: only looks',
         guide: 'Guide mode: highlight steps & wait for you',
         assist: 'Assist mode: collaborative control',
         act: 'Act mode: multi-step execution',
@@ -456,6 +463,12 @@
       }
 
       function showApprovalStatus(approval) {
+        // Two lines fit here. Nobody should say yes to text they can't see, so longer questions are answered in Mochi.
+        if (approval.detail && (approval.detail.length > 90 || approval.detail.split('\n').length > 2)) {
+          pendingApproval = null;
+          setStatus(`${approval.action}? Open Mochi to read it and answer.`, 0);
+          return;
+        }
         if (hideTimer) {
           clearTimeout(hideTimer);
           hideTimer = null;
@@ -463,7 +476,10 @@
         statusPill.replaceChildren();
         const span = document.createElement('span');
         span.className = 'status-text';
-        span.textContent = `${approval.action} (or say "yes" / "no")`;
+        // What will be typed or sent has to be readable before saying yes.
+        const what = approval.detail && !/^(Nothing leaves home|Just checking)/.test(approval.detail) ? `: ${approval.detail}` : '';
+        span.textContent = `${approval.action}${what}`;
+        span.classList.add('question');
         const allowBtn = document.createElement('button');
         allowBtn.type = 'button';
         allowBtn.className = 'pill-btn pill-btn-allow no-drag';
@@ -490,11 +506,11 @@
             const payload = JSON.parse(dataLine.slice(6));
             if (ev === 'say' && payload.text) say += payload.text;
             else if (ev === 'card' && payload.type === 'approval') {
-              approval = { id: payload.id || approval?.id || '', action: payload.action || 'Approve action?' };
+              approval = { id: payload.id || approval?.id || '', action: payload.action || 'Approve action?', detail: payload.detail || '' };
             } else if (ev === 'done') {
               if (payload.threadId) liveThreadId = payload.threadId;
               if (payload.status === 'paused' && payload.approvalId) {
-                approval = { id: payload.approvalId, action: approval?.action || 'Approve action?' };
+                approval = { id: payload.approvalId, action: approval?.action || 'Approve action?', detail: approval?.detail || '' };
               }
             } else if (ev === 'error' && payload.message) {
               say = payload.message;
@@ -537,10 +553,20 @@
         }
       }
 
+      /** Ends what Mochi is doing on the PC, not only the wait for it here. */
+      async function cancelWork() {
+        if (chatAbort) {
+          chatAbort.abort();
+          chatAbort = null;
+        }
+        pendingApproval = null;
+        await fetch(`${BASE}/pc/cancel`, { method: 'POST', headers: authHeaders(), body: '{}' }).catch(() => {});
+      }
+
       async function sendChat(text) {
         const trimmed = String(text || '').trim();
         if (!trimmed) return;
-        if (chatAbort) chatAbort.abort();
+        if (chatAbort) await cancelWork();
         const ctrl = new AbortController();
         chatAbort = ctrl;
         pendingApproval = null;
@@ -663,29 +689,14 @@
         }
       });
 
-      stopBtn.addEventListener('click', async () => {
-        if (chatAbort) {
-          chatAbort.abort();
-          chatAbort = null;
-        }
-        pendingApproval = null;
+      stopBtn.addEventListener('click', () => {
         setStatus('Cancelled', 2500);
-        try {
-          const res = await fetch(`${BASE}/pc/cancel`, { method: 'POST', headers: authHeaders(), body: '{}' });
-          if (!res.ok) throw new Error('no cancel');
-        } catch {
-          await fetch(`${BASE}/pc/overlay/clear`, { method: 'POST', headers: authHeaders(), body: '{}' }).catch(() => {});
-          await fetch(`${BASE}/pc/reset`, { method: 'POST', headers: authHeaders(), body: '{}' }).catch(() => {});
-        }
+        void cancelWork();
       });
 
       closeBtn.addEventListener('click', async () => {
         stopVoiceLoop();
-        if (chatAbort) {
-          chatAbort.abort();
-          chatAbort = null;
-        }
-        pendingApproval = null;
+        await cancelWork();
         await fetch(`${BASE}/pc/live/toggle`, {
           method: 'POST',
           headers: authHeaders(),

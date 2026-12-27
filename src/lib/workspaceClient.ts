@@ -30,6 +30,14 @@ export interface SavedRoutineItem {
   updated_at: number;
 }
 
+export interface Reminder {
+  id: string;
+  title: string;
+  trigger_at: number;
+  repeat: 'none' | 'daily' | 'weekly';
+  status: 'pending' | 'done';
+}
+
 function baseHeaders(token: string): HeadersInit {
   const h: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) h['Authorization'] = `Bearer ${token}`;
@@ -38,6 +46,17 @@ function baseHeaders(token: string): HeadersInit {
 
 function normUrl(base: string, path: string): string {
   return `${base.replace(/\/+$/, '')}${path}`;
+}
+
+export async function apiListReminders(base: string, token: string): Promise<Reminder[]> {
+  const res = await fetch(normUrl(base, '/reminders'), { headers: baseHeaders(token) });
+  if (!res.ok) throw new Error(`Failed to load reminders (${res.status})`);
+  return (await res.json()) as Reminder[];
+}
+
+export async function apiDeleteReminder(base: string, token: string, id: string): Promise<void> {
+  const res = await fetch(normUrl(base, `/reminders/${encodeURIComponent(id)}`), { method: 'DELETE', headers: baseHeaders(token) });
+  if (!res.ok) throw new Error(`Failed to delete the reminder (${res.status})`);
 }
 
 export async function apiListNotes(base: string, token: string): Promise<WorkspaceNote[]> {

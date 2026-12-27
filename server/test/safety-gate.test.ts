@@ -58,7 +58,8 @@ import { TOOLS } from '../src/tools.ts';
 const call = (name: string, args: Record<string, unknown> = {}) => ({ function: { name, arguments: args } });
 /** Any adapter method just records its name. */
 const adapter = new Proxy({} as PlatformAdapter, {
-  get: (_t, name) => async () => (ran.push(`adapter ${String(name)}`), { ok: true, message: 'done' }),
+  get: (_t, name) =>
+    name === 'typingTarget' || name === 'focusWindow' ? undefined : async () => (ran.push(`adapter ${String(name)}`), { ok: true, message: 'done' }),
 });
 const everythingTrusted = (): SafetyConfig => ({
   ...defaultSafetyConfig(),

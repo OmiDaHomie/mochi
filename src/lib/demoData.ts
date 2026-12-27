@@ -1,4 +1,4 @@
-import type { AppSettings, ChatThread, HardwareStats, OllamaModel } from '../types';
+import type { AppSettings, ChatThread } from '../types';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   host: 'http://127.0.0.1:11434',
@@ -10,48 +10,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   visionEnabled: false,
   localHistory: true,
   streamResponses: true,
-  localFileAccess: true,
   flavour: 'kinako',
   showDebugStats: false,
 };
-
-export const DEFAULT_HARDWARE_STATS: HardwareStats = {
-  gpuName: 'Local GPU',
-  vramUsedGb: 5.2,
-  vramTotalGb: 8,
-  tokensPerSec: 42,
-  connectionMode: 'Local (127.0.0.1)',
-  ollamaVersion: 'v0.5.1',
-  connected: true,
-  pingMs: 12,
-};
-
-export const DEFAULT_MODELS: OllamaModel[] = [
-  {
-    name: 'qwen3:14b',
-    parameterSize: '8B',
-    vramGb: 5.2,
-    sizeBytes: 5_583_457_484,
-  },
-  {
-    name: 'llama3.2:3b',
-    parameterSize: '3B',
-    vramGb: 2.0,
-    sizeBytes: 2_147_483_648,
-  },
-  {
-    name: 'gemma2:9b',
-    parameterSize: '9B',
-    vramGb: 5.4,
-    sizeBytes: 5_798_205_849,
-  },
-  {
-    name: 'qwen2.5:14b',
-    parameterSize: '14B',
-    vramGb: 9.0,
-    sizeBytes: 9_663_676_416,
-  },
-];
 
 const BASE_TS = 1742031000000;
 
@@ -82,13 +43,6 @@ export const INITIAL_JAPAN_THREAD: ChatThread = {
           label: 'Check local folder',
           action: 'check-folder',
           prompt: 'What photos and notes are inside my local Japan 2024 folder?',
-        },
-        {
-          id: 'qa-stats',
-          icon: 'cpu',
-          label: 'Hardware stats',
-          action: 'hardware-stats',
-          prompt: 'Show current local GPU VRAM usage and response latency.',
         },
       ],
     },

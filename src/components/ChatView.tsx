@@ -3,7 +3,6 @@ import {
   ArrowUp,
   AudioLines,
   Calendar,
-  Cpu,
   FolderOpen,
   Image as ImageIcon,
   Menu,
@@ -15,11 +14,12 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { AppSettings, ChatMessage, HardwareStats, QuickAction } from '../types';
+import type { AppSettings, ChatMessage, QuickAction } from '../types';
 import { BRAND } from '../brand';
 import { MuseAvatar, type MascotState } from './MuseAvatar';
 import { GeneratedImageCard, JapanAlbumCard, KyotoMapCard } from './RichCards';
 import { LiveCards, type NotebookEntry } from './LiveCards';
+import { isOnHomePc } from './PhoneSection';
 import { HomeStart } from './HomeStart';
 import { iconButton } from './ui';
 import type { WorkspaceTaskItem } from '../lib/workspaceClient';
@@ -30,8 +30,9 @@ interface ChatViewProps {
   isLive: boolean;
   onLiveChange: (live: boolean) => void;
   messages: ChatMessage[];
+  /** The messages are still on their way from the PC. */
+  loading: boolean;
   settings: AppSettings;
-  hardware: HardwareStats;
   mascotState: MascotState;
   isStreaming: boolean;
   isGeneratingImage: boolean;
@@ -65,13 +66,6 @@ function renderChipIcon(icon: string, action: QuickAction['action']): React.Reac
       </span>
     );
   }
-  if (action === 'hardware-stats') {
-    return (
-      <span className="inline-flex h-4 w-4 items-center justify-center text-[var(--ink-muted)]" aria-hidden="true">
-        <Cpu className="h-3.5 w-3.5" strokeWidth={2.1} />
-      </span>
-    );
-  }
   return <span aria-hidden="true">{icon}</span>;
 }
 
@@ -96,8 +90,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   isLive,
   onLiveChange,
   messages,
+  loading,
   settings,
-  hardware,
   mascotState,
   isStreaming,
   isGeneratingImage,
@@ -145,109 +139,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
-
-  // Keep "Go Live" button synced in real time with Alt+Space, x, and double-Esc via overlay SSE
-  useEffect(() => {
-    const isLocalServed =
-      typeof window !== 'undefined' &&
-      (window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost');
-    if (!settings.useAgentServer && !isLocalServed) return;
-
-    const base = (settings.agentServerUrl?.trim() || window.location.origin).replace(/\/+$/, '');
-    let cancelled = false;
-    let reconnectTimer: number | null = null;
-    let activeCtrl: AbortController | null = null;
-
-    const connect = async () => {
-      if (cancelled) return;
-      const ctrl = new AbortController();
-      activeCtrl = ctrl;
-      try {
-        const res = await fetch(`${base}/pc/overlay/stream`, {
-          method: 'GET',
-          headers: {
-            Accept: 'text/event-stream',
-            ...(settings.deviceToken?.trim()
-              ? { Authorization: `Bearer ${settings.deviceToken.trim()}` }
-              : {}),
-          },
-          signal: ctrl.signal,
-        });
-        if (!res.ok || !res.body) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = '';
-
-        while (!cancelled) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split(/\r?\n\r?\n/);
-          buffer = frames.pop() ?? '';
-          for (const frame of frames) {
-            const dataLine = frame
-              .split(/\r?\n/)
-              .find((l) => l.startsWith('data:'));
-            if (!dataLine) continue;
-            try {
-              const ev = JSON.parse(dataLine.slice(5).trim()) as {
-                kind?: string;
-                active?: boolean;
-              };
-              if (ev.kind === 'live_mode' && typeof ev.active === 'boolean') {
-                onLiveChange(ev.active);
-              }
-            } catch {
-              // Ignore malformed SSE frame
-            }
-          }
-        }
-      } catch {
-        // Ignore abort / transient offline disconnect
-      } finally {
-        if (activeCtrl === ctrl) activeCtrl = null;
-        if (!cancelled) {
-          reconnectTimer = window.setTimeout(() => void connect(), 3000);
-        }
-      }
-    };
-
-    const syncLiveConfig = async () => {
-      if (cancelled) return;
-      try {
-        const res = await fetch(`${base}/pc/live/config`, {
-          method: 'GET',
-          headers: {
-            ...(settings.deviceToken?.trim()
-              ? { Authorization: `Bearer ${settings.deviceToken.trim()}` }
-              : {}),
-          },
-        });
-        if (!res.ok) return;
-        const cfg = (await res.json().catch(() => null)) as { active?: boolean } | null;
-        if (!cancelled && cfg && typeof cfg.active === 'boolean') {
-          onLiveChange(cfg.active);
-        }
-      } catch {
-        // Offline / transient
-      }
-    };
-
-    const onFocus = () => void syncLiveConfig();
-    window.addEventListener('focus', onFocus);
-    void syncLiveConfig();
-    void connect();
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener('focus', onFocus);
-      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      activeCtrl?.abort();
-    };
-  }, [settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, onLiveChange]);
 
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -309,7 +200,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       if (!res.ok) {
         const detail = data.error || rawText.trim() || res.statusText || 'Request failed';
-        showToast(`Mochi Live error (HTTP ${res.status}): ${detail}`, 4200);
+        showToast(detail, 4200);
         return;
       }
 
@@ -340,9 +231,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     };
   }, [addOpen]);
 
+  // It listens through the PC's own microphone, so it makes no sense from a phone.
+  const canTalk = settings.useAgentServer && isOnHomePc();
   const canSend = input.trim().length > 0 || attachedImages.length > 0;
   const mood: MascotState = isLive ? 'listening' : mascotState;
-  const isNewChat = !messages.some((m) => m.role === 'user');
+  const isNewChat = !loading && !messages.some((m) => m.role === 'user');
   const busy = isStreaming || isGeneratingImage || isLive || mascotState === 'approval';
   const status = STATUS[mood];
 
@@ -407,6 +300,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               }}
             />
           )}
+          {loading && <p className="text-[16px] text-[var(--ink-muted)]">Opening this chat</p>}
           {!isNewChat && <div className="space-y-6">
         {messages.map((msg, index) => {
           // The start screen has already greeted the person.
@@ -486,26 +380,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
               {/* Quick Action Chips */}
               {msg.quickActions && msg.quickActions.length > 0 && (
                 <div className="flex flex-wrap gap-2 pt-0.5">
-                  {msg.quickActions
-                    .filter((chip) => chip.action !== 'hardware-stats' || settings.showDebugStats)
-                    .map((chip) => {
-                      const dynamicLabel =
-                        chip.action === 'hardware-stats'
-                          ? `Hardware Stats: ${hardware.vramUsedGb} GB VRAM • ${hardware.tokensPerSec} tok/s`
-                          : chip.label;
-
-                      return (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          onClick={() => onQuickAction(chip)}
-                          className="inline-flex min-h-10 items-center gap-2 rounded-[10px] border border-[var(--border-soft)] px-3.5 py-2 text-left text-[15px] transition-colors hover:bg-[var(--bg-surface-soft)] disabled:opacity-60"
-                        >
-                          {renderChipIcon(chip.icon, chip.action)}
-                          <span>{dynamicLabel}</span>
-                        </button>
-                      );
-                    })}
+                  {msg.quickActions.map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => onQuickAction(chip)}
+                      className="inline-flex min-h-10 items-center gap-2 rounded-[10px] border border-[var(--border-soft)] px-3.5 py-2 text-left text-[15px] transition-colors hover:bg-[var(--bg-surface-soft)] disabled:opacity-60"
+                    >
+                      {renderChipIcon(chip.icon, chip.action)}
+                      <span>{chip.label}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -617,8 +502,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <button type="button" onClick={onStopStreaming} aria-label="Stop this reply" className={sendButton}>
               <Square className="h-4 w-4 fill-current" />
             </button>
-          ) : canSend ? (
-            <button type="submit" aria-label="Send" className={sendButton}>
+          ) : canSend || !canTalk ? (
+            <button type="submit" disabled={!canSend} aria-label="Send" className={sendButton}>
               <ArrowUp className="h-5 w-5" strokeWidth={2} />
             </button>
           ) : (

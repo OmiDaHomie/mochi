@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import type { ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 
 export interface VoiceListenResult {
@@ -65,7 +64,7 @@ export function warmVoiceWorker(): boolean {
         voiceWorkerReady = true;
         const waiters = voiceReadyWaiters.splice(0);
         for (const w of waiters) w();
-        console.log('[pc/listen] Warm Whisper worker ready.');
+        console.log('[voice] Warm Whisper worker ready.');
         continue;
       }
       if (line === 'MOCHI_RECORDING') {
@@ -81,7 +80,7 @@ export function warmVoiceWorker(): boolean {
         try {
           const parsed = JSON.parse(line.slice('MOCHI_JSON:'.length)) as VoiceListenResult;
           const out = { ok: Boolean(parsed.ok), text: parsed.text, error: parsed.error };
-          console.log('[pc/listen] Result:', out);
+          console.log('[voice] Result:', out);
           pending.resolve(out);
         } catch {
           pending.resolve({ ok: false, error: 'Invalid transcript payload.' });
@@ -156,45 +155,6 @@ export async function stopManualVoiceRecording(): Promise<VoiceListenResult> {
     }, 25_000);
     voicePending = { resolve: resolvePromise, timer };
     voiceWorker!.stdin!.write('stop\n');
-  });
-}
-
-export async function listenWithWarmWorker(res: ServerResponse): Promise<VoiceListenResult> {
-  if (!warmVoiceWorker() || !voiceWorker?.stdin) {
-    return { ok: false, error: 'Local voice script not found.' };
-  }
-  if (!voiceWorkerReady) {
-    await new Promise<void>((r) => {
-      const t = setTimeout(r, 15_000);
-      voiceReadyWaiters.push(() => {
-        clearTimeout(t);
-        r();
-      });
-    });
-  }
-  if (!voiceWorker || !voiceWorker.stdin || !voiceWorkerReady) {
-    return { ok: false, error: 'Voice worker failed to initialize.' };
-  }
-  if (voicePending) {
-    return { ok: false, error: 'Already listening.' };
-  }
-
-  return new Promise<VoiceListenResult>((resolvePromise) => {
-    const timer = setTimeout(() => {
-      if (voicePending) {
-        voicePending = null;
-        killVoiceWorker();
-        resolvePromise({ ok: false, error: 'Microphone capture timed out.' });
-      }
-    }, 25_000);
-
-    voicePending = { resolve: resolvePromise, timer };
-    res.on('close', () => {
-      if (!res.writableEnded && voicePending) {
-        killVoiceWorker();
-      }
-    });
-    voiceWorker!.stdin!.write('listen\n');
   });
 }
 

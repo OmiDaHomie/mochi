@@ -27,7 +27,11 @@ export interface OverlayEvent {
     | 'suspended'
     | 'clear'
     | 'live_mode'
-    | 'config';
+    | 'config'
+    /** The emergency stop went on or off. */
+    | 'kill'
+    /** Something to tell the person: a reminder, a calendar clash. */
+    | 'notify';
   x?: number;
   y?: number;
   toX?: number;
@@ -47,6 +51,8 @@ export interface OverlayEvent {
   subtitle?: string;
   suspended?: boolean;
   reason?: string;
+  title?: string;
+  message?: string;
 }
 
 const VALID_MODES = new Set<InteractionMode>(['observe', 'guide', 'assist', 'act']);

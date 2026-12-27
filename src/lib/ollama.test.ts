@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isMuseReply, parseMuseReply } from './cardProtocol';
 import {
   fetchModels,
   parseOllamaNdjsonLine,
@@ -73,7 +72,7 @@ describe('testConnection', () => {
 });
 
 describe('fetchModels', () => {
-  it('parses Ollama /api/tags into OllamaModel[] with parameter size and VRAM', async () => {
+  it('parses Ollama /api/tags into OllamaModel[] with parameter size', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
@@ -101,13 +100,11 @@ describe('fetchModels', () => {
       {
         name: 'muse-glimmer:30b',
         parameterSize: '30B',
-        vramGb: 19.4,
         sizeBytes: 20_830_591_385,
       },
       {
         name: 'llama3.2:3b',
         parameterSize: '3B',
-        vramGb: 2,
         sizeBytes: 2_147_483_648,
       },
     ]);
@@ -152,52 +149,22 @@ describe('streamChat', () => {
       onToken: (delta) => deltas.push(delta),
     });
 
-    expect(result.fallbackUsed).toBe(false);
     expect(result.content).toBe('Kyoto in autumn.');
     expect(result.tokensPerSec).toBe(42);
     expect(deltas).toEqual(['Kyoto ', 'in autumn.']);
   });
 
-  it('falls back gracefully to a local demo stream when Ollama is offline', async () => {
+  it('says so when Ollama is offline, and invents nothing', async () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
-
-    let streamed = '';
-    const result = await streamChat({
-      host: 'http://100.64.0.12:11434',
-      model: 'muse-glimmer:30b',
-      messages: [{ role: 'user', content: 'Plan a Kyoto itinerary' }],
-      stream: true,
-      onToken: (delta) => {
-        streamed += delta;
-      },
-    });
-
-    expect(result.fallbackUsed).toBe(true);
-    expect(result.content.length).toBeGreaterThan(20);
-    expect(result.content).toBe(streamed);
-    expect(result.tokensPerSec).toBeGreaterThan(0);
-  });
-
-  it('sends format: json when requested and returns valid MuseReply JSON on offline fallback', async () => {
-    const fetchMock = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
-    vi.stubGlobal('fetch', fetchMock);
-
-    const result = await streamChat({
+    const onToken = vi.fn();
+    const reply = streamChat({
       host: 'http://100.64.0.12:11434',
       model: 'muse-glimmer:30b',
       messages: [{ role: 'user', content: 'Plan a quiet Saturday in Lisbon' }],
       stream: true,
-      format: 'json',
-      onToken: () => {},
+      onToken,
     });
-
-    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(JSON.parse(String(init.body)).format).toBe('json');
-    expect(result.fallbackUsed).toBe(true);
-
-    const parsed = parseMuseReply(result.content);
-    expect(isMuseReply(parsed)).toBe(true);
-    expect(parsed.cards.length).toBeGreaterThanOrEqual(1);
-    expect(parsed.chips.length).toBeGreaterThanOrEqual(2);
+    await expect(reply).rejects.toThrow('Ollama is not answering at http://100.64.0.12:11434');
+    expect(onToken).not.toHaveBeenCalled();
   });
 });

@@ -15,6 +15,7 @@
     "loyal": "node scripts/loyal.mjs",
     "update": "node scripts/update.mjs",
     "typecheck": "tsc --noEmit && tsc -p server/tsconfig.json --noEmit",
+    "e2e": "npm --prefix server run e2e",
     "test:all": "vitest run && npm --prefix server test"
   },
   "dependencies": {

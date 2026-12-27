@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
-import type { WorkspaceTaskItem, WorkspaceTaskPriority } from '../lib/workspaceClient';
-import { groupTasksByDay } from '../lib/dueDates';
-import { CheckBox, field, Page, PageTitle, primaryButton, quietButton, Segmented, UndoBar } from './ui';
+import { Bell, Plus, Trash2 } from 'lucide-react';
+import type { Reminder, WorkspaceTaskItem, WorkspaceTaskPriority } from '../lib/workspaceClient';
+import { groupTasksByDay, reminderTime } from '../lib/dueDates';
+import { CheckBox, field, iconButton, Page, PageTitle, primaryButton, quietButton, Segmented, UndoBar } from './ui';
 
 interface TasksViewProps {
   tasks: WorkspaceTaskItem[];
+  reminders: Reminder[];
+  onDeleteReminder: (id: string) => void;
   onCreate: (input: { title: string; priority: WorkspaceTaskPriority; dueDate: string | null }) => Promise<void>;
   onUpdate: (
     id: string,
@@ -47,7 +49,7 @@ const Details: React.FC<{
   </div>
 );
 
-export const TasksView: React.FC<TasksViewProps> = ({ tasks, onCreate, onUpdate, onDelete, onUndoDelete }) => {
+export const TasksView: React.FC<TasksViewProps> = ({ tasks, reminders, onDeleteReminder, onCreate, onUpdate, onDelete, onUndoDelete }) => {
   const [filter, setFilter] = useState<Filter>('open');
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState<WorkspaceTaskPriority>('med');
@@ -59,6 +61,10 @@ export const TasksView: React.FC<TasksViewProps> = ({ tasks, onCreate, onUpdate,
     () => groupTasksByDay(tasks.filter((t) => filter === 'all' || t.done === (filter === 'done'))),
     [tasks, filter],
   );
+
+  // Coming up, plus those that rang in the last day in case one was missed
+  const [openedAt] = useState(() => Date.now());
+  const shownReminders = reminders.filter((r) => r.status === 'pending' || r.trigger_at > openedAt - 24 * 3600_000);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,6 +139,24 @@ export const TasksView: React.FC<TasksViewProps> = ({ tasks, onCreate, onUpdate,
             onDismiss={() => setDeleted(null)}
           />
         </div>
+      )}
+
+      {filter !== 'done' && shownReminders.length > 0 && (
+        <section className="mt-6">
+          <h2 className="pb-2 text-[14px] font-medium leading-5 text-[var(--ink-muted)]">Reminders</h2>
+          <ul>
+            {shownReminders.map((r) => (
+              <li key={r.id} className="flex min-h-[52px] items-center gap-3 border-t border-[var(--border-soft)]">
+                <Bell className="h-[22px] w-[22px] shrink-0 text-[var(--ink-muted)]" strokeWidth={1.6} />
+                <span className="min-w-0 flex-1 break-words py-3 text-[16px] leading-6">{r.title}</span>
+                <span className="shrink-0 text-right text-[14px] leading-5 text-[var(--ink-muted)]">{reminderTime(r)}</span>
+                <button type="button" onClick={() => onDeleteReminder(r.id)} aria-label={`Delete reminder ${r.title}`} className={`${iconButton} -mr-3`}>
+                  <Trash2 className="h-4 w-4" strokeWidth={1.6} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {groups.length === 0 && <p className="mt-12 text-center text-[16px] text-[var(--ink-muted)]">{EMPTY[filter]}</p>}

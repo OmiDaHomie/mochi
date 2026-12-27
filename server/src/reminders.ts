@@ -1,7 +1,6 @@
 import { HttpError } from './agent.ts';
 import type { Db } from './db.ts';
-import { sendNtfyNotification } from './notifier.ts';
-import type { ProactiveFeedItem } from './proactive.ts';
+import { notifyPerson } from './notifier.ts';
 
 export type ReminderRepeat = 'none' | 'daily' | 'weekly';
 export type ReminderStatus = 'pending' | 'done';
@@ -86,7 +85,13 @@ export function deleteReminderByQuery(
   };
 }
 
-const DAY_MS = 24 * 3600_000;
+/** The next time a repeating reminder rings: same clock time, also across a summer or winter time change. */
+export function nextOccurrence(triggerAt: number, repeat: 'daily' | 'weekly', nowMs: number): number {
+  const d = new Date(triggerAt);
+  do d.setDate(d.getDate() + (repeat === 'daily' ? 1 : 7));
+  while (d.getTime() <= nowMs);
+  return d.getTime();
+}
 
 export async function processDueReminders(deps: {
   db: Db;
@@ -94,57 +99,26 @@ export async function processDueReminders(deps: {
   fetchFn?: typeof fetch;
   ntfyUrl?: string;
   ntfyTopic?: string;
-}): Promise<{ triggered: number; items: ProactiveFeedItem[] }> {
+}): Promise<{ triggered: number }> {
   const nowMs = (deps.now ?? (() => new Date()))().getTime();
   const due = deps.db
     .prepare("SELECT id, title, trigger_at, repeat FROM reminders WHERE status = 'pending' AND trigger_at <= ? ORDER BY trigger_at ASC")
     .all(nowMs) as Array<{ id: string; title: string; trigger_at: number; repeat: ReminderRepeat }>;
 
-  const items: ProactiveFeedItem[] = [];
   for (const r of due) {
-    const feedItem: ProactiveFeedItem = {
-      id: crypto.randomUUID(),
-      kind: 'nudge',
-      title: `Reminder: ${r.title}`,
-      say: `Reminder: ${r.title}`,
-      cards: [],
-      action_id: null,
-      status: 'active',
-      created_at: nowMs,
-    };
-    deps.db
-      .prepare(
-        'INSERT INTO proactive_feed (id, kind, title, say, cards_json, action_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        feedItem.id,
-        feedItem.kind,
-        feedItem.title,
-        feedItem.say,
-        '[]',
-        null,
-        feedItem.status,
-        feedItem.created_at,
-      );
-    items.push(feedItem);
-
-    if (r.repeat === 'daily' || r.repeat === 'weekly') {
-      const step = r.repeat === 'daily' ? DAY_MS : 7 * DAY_MS;
-      let nextAt = r.trigger_at + step;
-      while (nextAt <= nowMs) nextAt += step;
-      deps.db.prepare('UPDATE reminders SET trigger_at = ? WHERE id = ?').run(nextAt, r.id);
-    } else {
+    if (r.repeat === 'none') {
       deps.db.prepare("UPDATE reminders SET status = 'done' WHERE id = ?").run(r.id);
+    } else {
+      deps.db.prepare('UPDATE reminders SET trigger_at = ? WHERE id = ?').run(nextOccurrence(r.trigger_at, r.repeat, nowMs), r.id);
     }
-
-    await sendNtfyNotification({
+    await notifyPerson({
       serverUrl: deps.ntfyUrl,
       topic: deps.ntfyTopic,
-      title: feedItem.title,
-      message: feedItem.say,
+      title: 'Reminder',
+      message: r.title,
       fetchFn: deps.fetchFn,
     });
   }
 
-  return { triggered: items.length, items };
+  return { triggered: due.length };
 }

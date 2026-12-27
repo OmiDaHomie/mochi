@@ -1,55 +1,30 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   AppSettings,
   ChatMessage,
   ChatThread,
+  ConnectionStatus,
   DockTab,
-  HardwareStats,
-  OllamaModel,
   QuickAction,
 } from './types';
-import {
-  DEFAULT_HARDWARE_STATS,
-  DEFAULT_MODELS,
-  DEFAULT_SETTINGS,
-} from './lib/demoData';
+import { DEFAULT_SETTINGS } from './lib/demoData';
 import { loadSettings, loadThreads, saveSettings, saveThreads } from './lib/storage';
 import { streamChat, testConnection } from './lib/ollama';
 import { generateImage, parseImaginePrompt } from './lib/imageGen';
 import { parseMuseReply } from './lib/cardProtocol';
 import {
   checkServerHealth,
-  createGoal,
-  createReminder,
-  createServerTask,
-  deleteGoal,
-  deleteReminder,
   deleteServerThread,
-  fetchActivity,
-  fetchGoals,
-  fetchProactiveFeed,
-  fetchReminders,
-  fetchServerArtifacts,
-  fetchServerTasks,
   fetchServerThread,
   fetchServerThreads,
   resetServerKill,
-  respondProactiveAction,
   respondToApproval,
-  saveServerArtifact,
   speakLocalText,
+  stopAgentRun,
   streamAgentChat,
-  toggleGoalStep,
-  triggerBriefing,
-  triggerConflictScan,
   triggerServerKill,
-  uploadDocument,
-  type ActivityEntry,
-  type ProactiveFeedItem,
-  type ReminderRepeat,
-  type ServerGoal,
-  type ServerReminder,
 } from './lib/agentClient';
+import { mergeThreads, withServerMessages } from './lib/threadSync';
 import { buildSystemPrompt } from './lib/persona';
 import { BRAND } from './brand';
 import { ChatView } from './components/ChatView';
@@ -63,22 +38,10 @@ import { NotesView } from './components/NotesView';
 import { TasksView } from './components/TasksView';
 import { CommandPalette } from './components/CommandPalette';
 import { type MascotState } from './components/MuseAvatar';
-import type { NotebookEntry } from './components/LiveCards';
-import { SecondaryTab } from './components/SecondaryTab';
+import { NoticeStack, type Notice } from './components/NoticeStack';
+import { useLiveEvents } from './hooks/useLiveEvents';
 import { useWorkspace } from './hooks/useWorkspace';
-import {
-  CLEAN_INITIAL_THREAD,
-  INITIAL_NOTEBOOK,
-  INITIAL_TASKS,
-  NOTEBOOK_STORAGE_KEY,
-  START_THREAD,
-  TASKS_STORAGE_KEY,
-  loadPersistedList,
-  loadServerThreadMap,
-  savePersistedList,
-  saveServerThreadMap,
-  type LocalTaskItem,
-} from './lib/localData';
+import { START_THREAD, loadServerThreadMap, saveServerThreadMap } from './lib/localData';
 import { apiRunRoutine } from './lib/workspaceClient';
 
 /** Placeholder titles, replaced by the first message. The older ones are still in saved history. */
@@ -86,8 +49,7 @@ const UNTITLED = new Set(['New chat', 'New Chat', 'New Local Chat']);
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
-  const [hardware, setHardware] = useState<HardwareStats>(DEFAULT_HARDWARE_STATS);
-  const [models, setModels] = useState<OllamaModel[]>(DEFAULT_MODELS);
+  const [connection, setConnection] = useState<ConnectionStatus>({ connected: true, pingMs: null });
   const [threads, setThreads] = useState<ChatThread[]>([START_THREAD]);
   const [activeThreadId, setActiveThreadId] = useState<string>(START_THREAD.id);
   const [activeTab, setActiveTab] = useState<DockTab>('chat');
@@ -113,32 +75,16 @@ export default function App() {
   const [isLive, setIsLive] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [lastResponseMs, setLastResponseMs] = useState<number | null>(null);
-  const [tasks, setTasks] = useState<LocalTaskItem[]>(INITIAL_TASKS);
-  const [notebook, setNotebook] = useState<NotebookEntry[]>(INITIAL_NOTEBOOK);
-  const [proactiveFeed, setProactiveFeed] = useState<ProactiveFeedItem[]>([]);
-  const [proactiveLoading, setProactiveLoading] = useState(false);
-  const [proactiveBusy, setProactiveBusy] = useState<string | null>(null);
-  const [proactiveError, setProactiveError] = useState<string | null>(null);
-  const [goals, setGoals] = useState<ServerGoal[]>([]);
-  const [reminders, setReminders] = useState<ServerReminder[]>([]);
-  const [activityLog, setActivityLog] = useState<ActivityEntry[]>([]);
-  const [activityLoading, setActivityLoading] = useState(false);
-  const [showGoalForm, setShowGoalForm] = useState(false);
-  const [newGoalTitle, setNewGoalTitle] = useState('');
-  const [newGoalSteps, setNewGoalSteps] = useState('');
-  const [showReminderForm, setShowReminderForm] = useState(false);
-  const [newReminderTitle, setNewReminderTitle] = useState('');
-  const [newReminderMinutes, setNewReminderMinutes] = useState('30');
-  const [newReminderRepeat, setNewReminderRepeat] = useState<ReminderRepeat>('none');
-  const [docStatus, setDocStatus] = useState<string | null>(null);
+  const [notices, setNotices] = useState<Notice[]>([]);
+  /** Goes up when something may have changed on the server: chats, tasks, reminders. */
+  const [syncCount, setSyncCount] = useState(0);
   const [hydrated, setHydrated] = useState(false);
-
-  const docInputRef = useRef<HTMLInputElement | null>(null);
 
   const {
     wsNotes,
     wsTasks,
     wsRoutines,
+    wsReminders,
     handleWsCreateNote,
     handleWsUpdateNote,
     handleWsDeleteNote,
@@ -146,22 +92,43 @@ export default function App() {
     handleWsCreateTask,
     handleWsUpdateTask,
     handleWsDeleteTask,
-  } = useWorkspace(settings, activeTab);
+    handleWsDeleteReminder,
+  } = useWorkspace(settings, `${activeTab} ${syncCount}`);
+
+  const addNotice = (notice: Omit<Notice, 'id'>) =>
+    setNotices((prev) => [...prev.slice(-3), { ...notice, id: `${Date.now()}-${Math.random()}` }]);
+
+  useLiveEvents(settings, {
+    onLive: setIsLive,
+    onKill: (active) => {
+      setKillSwitchActive(active);
+      if (active) endReplyHere();
+    },
+    onNotify: (notice) => {
+      // The desktop app shows its own Windows notification.
+      if (!window.mochiDesktop) addNotice(notice);
+      setSyncCount((n) => n + 1);
+    },
+  });
 
   const abortRef = useRef<AbortController | null>(null);
+  const runIdRef = useRef<string | null>(null);
+  /** The server's last change to each chat, as of our last look. */
+  const syncedRef = useRef<Record<string, number>>({});
+  const busyRef = useRef(false);
+  const savedCountRef = useRef(0);
   const serverThreadIdsRef = useRef<Record<string, string>>(loadServerThreadMap());
   const deletedThreadsRef = useRef<Set<string>>(new Set());
+  const activeThreadIdRef = useRef(activeThreadId);
+  useEffect(() => {
+    activeThreadIdRef.current = activeThreadId;
+  }, [activeThreadId]);
 
-  // Hydrate persisted settings, chat threads, tasks & notebook from IndexedDB
+  // Hydrate persisted settings, and chat threads from IndexedDB
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const [savedSettings, savedThreads, savedTasks, savedNotebook] = await Promise.all([
-        loadSettings(),
-        loadThreads(),
-        loadPersistedList<LocalTaskItem>(TASKS_STORAGE_KEY, INITIAL_TASKS),
-        loadPersistedList<NotebookEntry>(NOTEBOOK_STORAGE_KEY, INITIAL_NOTEBOOK),
-      ]);
+      const [savedSettings, savedThreads] = await Promise.all([loadSettings(), loadThreads()]);
       if (!mounted) return;
       if (savedSettings) {
         const next = { ...savedSettings };
@@ -179,8 +146,6 @@ export default function App() {
         setThreads(savedThreads);
         setActiveThreadId(savedThreads[0].id);
       }
-      setTasks(savedTasks);
-      setNotebook(savedNotebook);
       setHydrated(true);
     })();
     return () => {
@@ -197,7 +162,7 @@ export default function App() {
       void checkServerHealth(settings.agentServerUrl, settings.deviceToken).then((res) => {
         if (!active) return;
         const pingMs = Math.max(1, Math.round(performance.now() - t0));
-        setHardware((prev) => ({
+        setConnection((prev) => ({
           ...prev,
           connected: Boolean(res.ok && res.ollamaOk !== false),
           pingMs: res.ok ? pingMs : null,
@@ -211,7 +176,7 @@ export default function App() {
     } else {
       void testConnection(settings.host).then((res) => {
         if (!active) return;
-        setHardware((prev) => ({
+        setConnection((prev) => ({
           ...prev,
           connected: res.ok,
           pingMs: res.ok ? res.pingMs : null,
@@ -224,64 +189,79 @@ export default function App() {
     };
   }, [hydrated, settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, settings.host]);
 
-  // Hydrate server-authoritative threads when Agent Server mode is active
+  useEffect(() => {
+    busyRef.current = isStreaming;
+  }, [isStreaming]);
+
+  // Look again when the app comes back to the front, since another device may have been used meanwhile
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') setSyncCount((n) => n + 1);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+
+  // Bring the chats in line with the server's
   useEffect(() => {
     if (!hydrated || !settings.useAgentServer || !settings.agentServerUrl.trim()) return;
     let active = true;
-    void fetchServerThreads(settings.agentServerUrl, settings.deviceToken)
-      .then(async (summaries) => {
-        if (!active || summaries.length === 0) return;
-        const details = await Promise.all(
-          summaries.slice(0, 10).map((s) =>
-            fetchServerThread(settings.agentServerUrl, settings.deviceToken, s.id).catch(() => null)
-          )
-        );
-        if (!active) return;
-        const hydratedThreads: ChatThread[] = details
-          .filter((d): d is NonNullable<typeof d> => Boolean(d))
-          .map((d) => {
-            serverThreadIdsRef.current[d.id] = d.id;
-            const messages: ChatMessage[] = (d.messages ?? [])
-              .filter((m) => m.role === 'user' || m.role === 'assistant')
-              .map((m, idx) => {
-                if (m.role === 'assistant') {
-                  const parsed = parseMuseReply(m.content);
-                  return {
-                    id: `${d.id}-m-${idx}`,
-                    role: 'assistant',
-                    content: parsed.say,
-                    cards: parsed.cards.length > 0 ? parsed.cards : undefined,
-                    chips: parsed.chips.length > 0 ? parsed.chips : undefined,
-                    timestamp: m.created_at ?? d.updated_at,
-                  };
-                }
-                return {
-                  id: `${d.id}-m-${idx}`,
-                  role: 'user',
-                  content: m.content,
-                  timestamp: m.created_at ?? d.updated_at,
-                };
-              });
-            return {
-              id: d.id,
-              title: d.title,
-              updatedAt: d.updated_at,
-              messages: messages.length > 0 ? messages : CLEAN_INITIAL_THREAD.messages,
-            };
-          });
-        if (hydratedThreads.length > 0) {
-          saveServerThreadMap(serverThreadIdsRef.current);
-          setThreads(hydratedThreads);
-          setActiveThreadId(hydratedThreads[0].id);
-        }
-      })
-      .catch(() => {
-        // Server offline — keep local cached threads
+    const { agentServerUrl, deviceToken } = settings;
+    void (async () => {
+      // While a reply is being written this device is ahead. The end of the reply starts another look.
+      if (busyRef.current) return;
+      const summaries = await fetchServerThreads(agentServerUrl, deviceToken);
+      if (!active || summaries.length === 0) return;
+      const changed = summaries.slice(0, 10).filter((s) => syncedRef.current[s.id] !== s.updated_at);
+      const details = (
+        await Promise.all(changed.map((s) => fetchServerThread(agentServerUrl, deviceToken, s.id).catch(() => null)))
+      ).filter((d) => d !== null);
+      if (!active || busyRef.current) return;
+      for (const d of details) syncedRef.current[d.id] = d.updated_at;
+      const visible = summaries.filter((s) => !deletedThreadsRef.current.has(s.id));
+      setThreads((local) => {
+        const serverIds = serverThreadIdsRef.current;
+        const merged = mergeThreads({
+          local,
+          summaries: visible,
+          details,
+          serverIds,
+          activeId: activeThreadIdRef.current,
+        });
+        // Remembered, so that a chat deleted on one device also goes away on the others.
+        const known = new Set(Object.values(serverIds));
+        const added = Object.fromEntries(visible.filter((s) => !known.has(s.id)).map((s) => [s.id, s.id]));
+        serverThreadIdsRef.current = { ...serverIds, ...added };
+        saveServerThreadMap(serverThreadIdsRef.current);
+        return merged.length > 0 ? merged : local;
       });
+    })().catch(() => {
+      // Server offline, so keep what is here
+    });
     return () => {
       active = false;
     };
-  }, [hydrated, settings.useAgentServer, settings.agentServerUrl, settings.deviceToken]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only these settings matter
+  }, [hydrated, syncCount, settings.useAgentServer, settings.agentServerUrl, settings.deviceToken]);
+
+  // The open chat can disappear in a sync. Then the most recent one opens.
+  useEffect(() => {
+    if (threads.length > 0 && !threads.some((t) => t.id === activeThreadId)) setActiveThreadId(threads[0].id);
+  }, [threads, activeThreadId]);
+
+  // Older chats are only listed until someone opens them
+  const openUnloaded = threads.find((t) => t.id === activeThreadId)?.unloaded ? activeThreadId : null;
+  useEffect(() => {
+    if (!openUnloaded || !settings.useAgentServer) return;
+    const serverId = serverThreadIdsRef.current[openUnloaded] ?? openUnloaded;
+    void fetchServerThread(settings.agentServerUrl, settings.deviceToken, serverId)
+      .then((d) =>
+        setThreads((prev) =>
+          prev.map((t) => (t.id === openUnloaded ? { ...t, messages: withServerMessages(t, d), unloaded: undefined } : t)),
+        ),
+      )
+      .catch(() => {});
+  }, [openUnloaded, syncCount, settings.useAgentServer, settings.agentServerUrl, settings.deviceToken]);
 
   // Persist settings
   useEffect(() => {
@@ -294,136 +274,19 @@ export default function App() {
     document.documentElement.dataset.flavour = settings.flavour || 'strawberry';
   }, [settings.flavour]);
 
-  // Persist threads when localHistory is enabled
+  // Save chats when a message is added and when a reply is finished, not for every word of it
   useEffect(() => {
     if (!hydrated || !settings.localHistory) return;
+    const count = threads.reduce((n, t) => n + t.messages.length, threads.length);
+    if (isStreaming && count === savedCountRef.current) return;
+    savedCountRef.current = count;
     void saveThreads(threads);
-  }, [threads, settings.localHistory, hydrated]);
-
-  // Persist tasks & notebook to IndexedDB
-  useEffect(() => {
-    if (!hydrated) return;
-    void savePersistedList(TASKS_STORAGE_KEY, tasks);
-  }, [tasks, hydrated]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    void savePersistedList(NOTEBOOK_STORAGE_KEY, notebook);
-  }, [notebook, hydrated]);
-
-  // Sync Tasks, Goals, Reminders, Notebook & Activity from Home-PC Agent Server when enabled
-  useEffect(() => {
-    if (!hydrated || !settings.useAgentServer) return;
-    let active = true;
-
-    if (activeTab === 'tasks') {
-      void fetchServerTasks(settings.agentServerUrl, settings.deviceToken)
-        .then((serverTasks) => {
-          if (!active || serverTasks.length === 0) return;
-          setTasks((prev) => {
-            const seen = new Set(prev.map((t) => t.id));
-            const merged = [...prev];
-            for (const st of serverTasks) {
-              const id = `srv-${st.id}`;
-              if (!seen.has(id)) {
-                merged.unshift({
-                  id,
-                  label: st.title,
-                  done: st.status === 'done',
-                });
-              }
-            }
-            return merged;
-          });
-        })
-        .catch(() => {
-          // Offline or unreachable — keep local IndexedDB tasks
-        });
-
-      void fetchGoals(settings.agentServerUrl, settings.deviceToken)
-        .then((list) => {
-          if (active) setGoals(list);
-        })
-        .catch(() => {
-          // Keep current local goals
-        });
-
-      void fetchReminders(settings.agentServerUrl, settings.deviceToken)
-        .then((list) => {
-          if (active) setReminders(list);
-        })
-        .catch(() => {
-          // Keep current local reminders
-        });
-    } else if (activeTab === 'widgets') {
-      setActivityLoading(true);
-      void fetchActivity(settings.agentServerUrl, settings.deviceToken)
-        .then((entries) => {
-          if (active) setActivityLog(entries);
-        })
-        .catch(() => {
-          // Keep current activity log
-        })
-        .finally(() => {
-          if (active) setActivityLoading(false);
-        });
-    } else if (activeTab === 'notebook') {
-      void fetchServerArtifacts(settings.agentServerUrl, settings.deviceToken)
-        .then((artifacts) => {
-          if (!active || artifacts.length === 0) return;
-          setNotebook((prev) => {
-            const seen = new Set(prev.map((n) => n.id));
-            const merged = [...prev];
-            for (const art of artifacts) {
-              const id = `srv-${art.id}`;
-              if (!seen.has(id)) {
-                merged.unshift({
-                  id,
-                  title: art.title,
-                  summary: art.content,
-                  cardType: 'summary',
-                  savedAt: art.created_at ?? Date.now(),
-                });
-              }
-            }
-            return merged;
-          });
-        })
-        .catch(() => {
-          // Offline or unreachable — keep local IndexedDB notebook
-        });
-    } else if (activeTab === 'insights') {
-      setProactiveLoading(true);
-      setProactiveError(null);
-      void fetchProactiveFeed(settings.agentServerUrl, settings.deviceToken)
-        .then((items) => {
-          if (!active) return;
-          setProactiveFeed(items);
-        })
-        .catch((err) => {
-          if (!active) return;
-          setProactiveError(
-            err instanceof Error ? err.message : 'Unable to reach Home-PC Agent Server'
-          );
-        })
-        .finally(() => {
-          if (active) setProactiveLoading(false);
-        });
-    }
-
-    return () => {
-      active = false;
-    };
-  }, [hydrated, settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, activeTab]);
+  }, [threads, isStreaming, settings.localHistory, hydrated]);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
 
   const updateSettings = (patch: Partial<AppSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
-  };
-
-  const updateHardware = (patch: Partial<HardwareStats>) => {
-    setHardware((prev) => ({ ...prev, ...patch }));
   };
 
   const updateThreadMessages = (
@@ -445,40 +308,43 @@ export default function App() {
     );
   };
 
-  const handleStopStreaming = () => {
+  /** Stops showing the reply. The PC is told separately. */
+  const endReplyHere = () => {
     abortRef.current?.abort();
     abortRef.current = null;
+    runIdRef.current = null;
     setIsStreaming(false);
     setStreamingThreadId(null);
     setIsGeneratingImage(false);
+    setLiveTokensPerSec(null);
   };
 
-  const handleToggleKillSwitch = () => {
-    if (!killSwitchActive) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      setIsStreaming(false);
-      setStreamingThreadId(null);
-      setIsGeneratingImage(false);
-      setKillSwitchActive(true);
-      if (settings.useAgentServer) {
-        void triggerServerKill(settings.agentServerUrl, settings.deviceToken).catch(() => {
-          // Best-effort server stop
-        });
-      }
-      return;
+  const handleStopStreaming = () => {
+    if (settings.useAgentServer && runIdRef.current) {
+      void stopAgentRun(settings.agentServerUrl, settings.deviceToken, runIdRef.current).catch(() => {});
     }
+    endReplyHere();
+  };
 
-    setKillSwitchActive(false);
-    if (settings.useAgentServer) {
-      void resetServerKill(settings.agentServerUrl, settings.deviceToken).catch(() => {
-        // Best-effort server reset
+  const newRunId = () => (runIdRef.current = `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+
+  const handleToggleKillSwitch = () => {
+    const stop = !killSwitchActive;
+    if (stop) endReplyHere();
+    setKillSwitchActive(stop);
+    if (!settings.useAgentServer) return;
+    const { agentServerUrl, deviceToken } = settings;
+    void (stop ? triggerServerKill(agentServerUrl, deviceToken) : resetServerKill(agentServerUrl, deviceToken)).catch(() => {
+      setKillSwitchActive(!stop);
+      addNotice({
+        title: stop ? 'Mochi was not stopped' : 'Mochi is still stopped',
+        message: `Your PC did not answer.${stop ? ' On the PC, press Ctrl+Shift+K.' : ''}`,
       });
-    }
+    });
   };
 
   const handleSendMessage = async (text: string, images?: string[], forceImagine = false) => {
-    if (!activeThread || isStreaming || isGeneratingImage) return;
+    if (!activeThread || activeThread.unloaded || isStreaming || isGeneratingImage) return;
     const threadId = activeThread.id;
 
     const parsedImagine = parseImaginePrompt(text);
@@ -490,6 +356,7 @@ export default function App() {
         role: 'user',
         content: parsedImagine ? text : `/imagine ${imaginePrompt}`,
         timestamp: Date.now(),
+        localOnly: true,
       };
 
       const updatedTitle =
@@ -518,6 +385,7 @@ export default function App() {
               ? `Generated locally for “${generated.prompt}”.`
               : `Here is a local preview for “${generated.prompt}”.`,
           timestamp: Date.now() + 1,
+          localOnly: true,
           generatedImage: generated,
         };
 
@@ -530,6 +398,7 @@ export default function App() {
             role: 'assistant',
             content: 'Image generation stopped.',
             timestamp: Date.now() + 1,
+            localOnly: true,
           },
         ]);
       } finally {
@@ -595,7 +464,9 @@ export default function App() {
         const res = await streamAgentChat({
           url: settings.agentServerUrl,
           token: settings.deviceToken,
-          threadId: serverThreadIdsRef.current[threadId],
+          // The same id here and there, so a chat whose connection drops is still recognised afterwards.
+          threadId: serverThreadIdsRef.current[threadId] ?? (threadId === 'thread-welcome' ? undefined : threadId),
+          runId: newRunId(),
           text,
           images: images?.map((img) => img.replace(/^data:image\/[^;]+;base64,/, '')),
           signal: controller.signal,
@@ -649,9 +520,12 @@ export default function App() {
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
+          runIdRef.current = null;
           setIsStreaming(false);
           setStreamingThreadId(null);
           flashMood('happy', 2600);
+          // The reply may have added a task, a note or a reminder.
+          setSyncCount((n) => n + 1);
           setLiveTokensPerSec(null);
         }
       }
@@ -690,14 +564,11 @@ export default function App() {
         )
       );
 
-      if (result.tokensPerSec > 0) {
-        updateHardware({ tokensPerSec: Math.round(result.tokensPerSec) });
-      }
-    } catch {
+    } catch (err) {
       updateThreadMessages(threadId, (prev) =>
         prev.map((m) =>
           m.id === assistantId && !m.content
-            ? { ...m, content: 'Generation stopped.' }
+            ? { ...m, content: controller.signal.aborted ? 'Generation stopped.' : (err as Error).message }
             : m
         )
       );
@@ -712,10 +583,6 @@ export default function App() {
   };
 
   const handleQuickAction = (action: QuickAction) => {
-    if (action.action === 'hardware-stats') {
-      setShowSettings(true);
-      return;
-    }
     if (action.action === 'check-folder') {
       void handleSendMessage(
         action.prompt || 'Scan /storage/photos/ and summarize the Japan December Trip folder.'
@@ -733,44 +600,17 @@ export default function App() {
     }
   };
 
-  const handleSaveToTasks = (items: Array<{ text: string; done?: boolean }>, title: string) => {
-    setTasks((prev) => {
-      const existingLabels = new Set(prev.map((t) => t.label.toLowerCase()));
-      const additions: LocalTaskItem[] = items
-        .filter((it) => !existingLabels.has(it.text.toLowerCase()))
-        .map((it, idx) => ({
-          id: `task-${Date.now()}-${idx}`,
-          label: it.text,
-          done: Boolean(it.done),
-        }));
-      return [...additions, ...prev];
-    });
-
-    if (settings.useAgentServer) {
-      const prompt = items.map((i) => i.text).join('; ');
-      void createServerTask(settings.agentServerUrl, settings.deviceToken, title, prompt).catch(
-        () => {
-          // Local IndexedDB task already saved
-        }
-      );
-    }
+  const handleSaveToTasks = (items: Array<{ text: string; done?: boolean }>) => {
+    void (async () => {
+      // One at a time and from the end, so the list keeps its order with the first item on top.
+      for (const it of [...items].reverse()) {
+        await handleWsCreateTask({ title: it.text, done: Boolean(it.done), priority: 'med', dueDate: null });
+      }
+    })();
   };
 
-  const handleSaveToNotebook = (entry: NotebookEntry) => {
-    setNotebook((prev) => [entry, ...prev]);
-
-    if (settings.useAgentServer) {
-      void saveServerArtifact(
-        settings.agentServerUrl,
-        settings.deviceToken,
-        entry.title,
-        entry.summary,
-        entry.cardType
-      ).catch(() => {
-        // Local IndexedDB note already saved
-      });
-    }
-  };
+  const handleSaveToNotebook = (entry: { title: string; summary: string }) =>
+    void handleWsCreateNote({ kind: 'note', title: entry.title, body: entry.summary, tags: [] });
 
   const handleApprovalDecision = (approvalId: string, approved: boolean, action: string) => {
     if (!settings.useAgentServer || !activeThread) {
@@ -779,6 +619,14 @@ export default function App() {
     }
 
     const threadId = activeThread.id;
+    const markCard = (decided?: 'approved' | 'denied') =>
+      updateThreadMessages(threadId, (prev) =>
+        prev.map((m) => ({
+          ...m,
+          cards: m.cards?.map((c) => (c.type === 'approval' && c.id === approvalId ? { ...c, decided } : c)),
+        })),
+      );
+    markCard(approved ? 'approved' : 'denied');
     const assistantId = `a-approval-${Date.now()}`;
     updateThreadMessages(threadId, (prev) => [
       ...prev,
@@ -803,6 +651,7 @@ export default function App() {
       token: settings.deviceToken,
       approvalId,
       approve: approved,
+      runId: newRunId(),
       signal: controller.signal,
       onSay: (delta) => {
         updateThreadMessages(threadId, (prev) =>
@@ -823,8 +672,10 @@ export default function App() {
       },
     })
       .catch((err) => {
+        // A connection that never got through leaves the question open.
+        if (err instanceof TypeError) markCard(undefined);
         const errMsg =
-          err instanceof Error ? `Approval response failed: ${err.message}` : 'Approval failed.';
+          err instanceof Error && err.name === 'AbortError' ? 'Stopped.' : err instanceof Error ? `Approval response failed: ${err.message}` : 'Approval failed.';
         updateThreadMessages(threadId, (prev) =>
           prev.map((m) => (m.id === assistantId && !m.content ? { ...m, content: errMsg } : m))
         );
@@ -832,8 +683,10 @@ export default function App() {
       .finally(() => {
         if (abortRef.current === controller) {
           abortRef.current = null;
+          runIdRef.current = null;
           setIsStreaming(false);
           setStreamingThreadId(null);
+          setSyncCount((n) => n + 1);
           if (approved) {
             flashMood('happy', 2600);
           }
@@ -842,7 +695,7 @@ export default function App() {
   };
 
   const handleNewChat = () => {
-    const empty = threads.find((t) => !t.messages.some((m) => m.role === 'user'));
+    const empty = threads.find((t) => !t.unloaded && !t.messages.some((m) => m.role === 'user'));
     if (empty) {
       setActiveThreadId(empty.id);
       setActiveTab('chat');
@@ -870,15 +723,10 @@ export default function App() {
     deletedThreadsRef.current.add(threadId);
 
     // If the user deletes the thread that is actively streaming, abort immediately
-    if (streamingThreadId === threadId) {
-      abortRef.current?.abort();
-      abortRef.current = null;
-      setIsStreaming(false);
-      setStreamingThreadId(null);
-      setLiveTokensPerSec(null);
-    }
+    if (streamingThreadId === threadId) handleStopStreaming();
 
     const serverId = serverThreadIdsRef.current[threadId] ?? threadId;
+    deletedThreadsRef.current.add(serverId);
     if (settings.useAgentServer) {
       void deleteServerThread(settings.agentServerUrl, settings.deviceToken, serverId).catch(
         () => {
@@ -913,250 +761,6 @@ export default function App() {
     });
   };
 
-  const handleRunBriefing = async () => {
-    if (!settings.useAgentServer || proactiveBusy) return;
-    setProactiveBusy('briefing');
-    setProactiveError(null);
-    try {
-      const item = await triggerBriefing(settings.agentServerUrl, settings.deviceToken);
-      if (item) {
-        setProactiveFeed((prev) => [item, ...prev.filter((p) => p.id !== item.id)]);
-      } else {
-        const items = await fetchProactiveFeed(settings.agentServerUrl, settings.deviceToken);
-        setProactiveFeed(items);
-      }
-    } catch (err) {
-      setProactiveError(err instanceof Error ? err.message : 'Failed to run morning briefing');
-    } finally {
-      setProactiveBusy(null);
-    }
-  };
-
-  const handleScanCalendar = async () => {
-    if (!settings.useAgentServer || proactiveBusy) return;
-    setProactiveBusy('scan');
-    setProactiveError(null);
-    try {
-      const newItems = await triggerConflictScan(settings.agentServerUrl, settings.deviceToken);
-      if (newItems.length > 0) {
-        setProactiveFeed((prev) => {
-          const seen = new Set(newItems.map((i) => i.id));
-          return [...newItems, ...prev.filter((p) => !seen.has(p.id))];
-        });
-      } else {
-        const items = await fetchProactiveFeed(settings.agentServerUrl, settings.deviceToken);
-        setProactiveFeed(items);
-      }
-    } catch (err) {
-      setProactiveError(err instanceof Error ? err.message : 'Failed to scan calendar');
-    } finally {
-      setProactiveBusy(null);
-    }
-  };
-
-  const handleProactiveAction = async (actionId: string, execute: boolean) => {
-    if (!settings.useAgentServer || proactiveBusy) return;
-    setProactiveBusy(actionId);
-    setProactiveError(null);
-    try {
-      await respondProactiveAction(settings.agentServerUrl, settings.deviceToken, actionId, execute);
-      setProactiveFeed((prev) =>
-        prev.map((item) =>
-          item.actionId === actionId
-            ? { ...item, status: execute ? 'executed' : 'dismissed' }
-            : item
-        )
-      );
-    } catch (err) {
-      setProactiveError(err instanceof Error ? err.message : 'Action request failed');
-    } finally {
-      setProactiveBusy(null);
-    }
-  };
-
-  const handleAddGoal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = newGoalTitle.trim();
-    if (!title) return;
-    const stepTexts = newGoalSteps
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const stepsList = stepTexts.length > 0 ? stepTexts : ['First step'];
-
-    setNewGoalTitle('');
-    setNewGoalSteps('');
-    setShowGoalForm(false);
-
-    if (settings.useAgentServer) {
-      try {
-        const created = await createGoal(settings.agentServerUrl, settings.deviceToken, {
-          title,
-          steps: stepsList,
-        });
-        setGoals((prev) => [created, ...prev]);
-        return;
-      } catch {
-        // Fall back to local goal
-      }
-    }
-
-    const now = Date.now();
-    setGoals((prev) => [
-      {
-        id: `local-goal-${now}`,
-        title,
-        status: 'active',
-        steps: stepsList.map((text) => ({ text, done: false })),
-        createdAt: now,
-        updatedAt: now,
-      },
-      ...prev,
-    ]);
-  };
-
-  const handleToggleGoalStep = (goalId: string, stepIndex: number, nextDone: boolean) => {
-    setGoals((prev) =>
-      prev.map((g) => {
-        if (g.id !== goalId) return g;
-        const steps = g.steps.map((s, idx) => (idx === stepIndex ? { ...s, done: nextDone } : s));
-        const allDone = steps.length > 0 && steps.every((s) => s.done);
-        return { ...g, steps, status: allDone ? 'done' : 'active', updatedAt: Date.now() };
-      })
-    );
-    if (settings.useAgentServer && !goalId.startsWith('local-goal-')) {
-      void toggleGoalStep(
-        settings.agentServerUrl,
-        settings.deviceToken,
-        goalId,
-        stepIndex,
-        nextDone
-      ).catch(() => {
-        // Keep optimistic UI state
-      });
-    }
-  };
-
-  const handleDeleteGoal = (goalId: string) => {
-    setGoals((prev) => prev.filter((g) => g.id !== goalId));
-    if (settings.useAgentServer && !goalId.startsWith('local-goal-')) {
-      void deleteGoal(settings.agentServerUrl, settings.deviceToken, goalId).catch(() => {
-        // Keep optimistic UI state
-      });
-    }
-  };
-
-  const handleAddReminder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const title = newReminderTitle.trim();
-    if (!title) return;
-    const mins = Math.max(1, Number(newReminderMinutes) || 30);
-    const triggerAt = Date.now() + mins * 60_000;
-
-    setNewReminderTitle('');
-    setNewReminderMinutes('30');
-    setNewReminderRepeat('none');
-    setShowReminderForm(false);
-
-    if (settings.useAgentServer) {
-      try {
-        const created = await createReminder(settings.agentServerUrl, settings.deviceToken, {
-          title,
-          triggerAt,
-          repeat: newReminderRepeat,
-        });
-        setReminders((prev) => [created, ...prev]);
-        return;
-      } catch {
-        // Fall back to local reminder
-      }
-    }
-
-    const now = Date.now();
-    setReminders((prev) => [
-      {
-        id: `local-rem-${now}`,
-        title,
-        triggerAt,
-        repeat: newReminderRepeat,
-        status: 'pending',
-        createdAt: now,
-      },
-      ...prev,
-    ]);
-  };
-
-  const handleDeleteReminder = (reminderId: string) => {
-    setReminders((prev) => prev.filter((r) => r.id !== reminderId));
-    if (settings.useAgentServer && !reminderId.startsWith('local-rem-')) {
-      void deleteReminder(settings.agentServerUrl, settings.deviceToken, reminderId).catch(() => {
-        // Keep optimistic UI state
-      });
-    }
-  };
-
-  const handleUploadDocFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    try {
-      const rawText = await file.text();
-      const text = rawText.slice(0, 16_384);
-      const preview = text.trim().slice(0, 220) || '(Empty document)';
-
-      if (settings.useAgentServer) {
-        try {
-          const uploaded = await uploadDocument(
-            settings.agentServerUrl,
-            settings.deviceToken,
-            file.name,
-            text
-          );
-          setNotebook((prev) => [
-            {
-              id: `srv-${uploaded.id}`,
-              title: uploaded.title || file.name,
-              summary: preview,
-              cardType: 'summary',
-              savedAt: uploaded.created_at ?? Date.now(),
-            },
-            ...prev,
-          ]);
-          setDocStatus(`Uploaded ${file.name} to Home PC Notebook.`);
-          return;
-        } catch {
-          // Fall back to local Notebook save
-        }
-      }
-
-      setNotebook((prev) => [
-        {
-          id: `doc-${Date.now()}`,
-          title: file.name,
-          summary: preview,
-          cardType: 'summary',
-          savedAt: Date.now(),
-        },
-        ...prev,
-      ]);
-      setDocStatus(`Saved ${file.name} locally to Notebook.`);
-    } catch {
-      setDocStatus('Could not read document file.');
-    }
-  };
-
-  const handleRefreshActivity = () => {
-    if (!settings.useAgentServer) return;
-    setActivityLoading(true);
-    void fetchActivity(settings.agentServerUrl, settings.deviceToken)
-      .then((entries) => setActivityLog(entries))
-      .catch(() => {
-        // Offline
-      })
-      .finally(() => setActivityLoading(false));
-  };
-
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1170,12 +774,11 @@ export default function App() {
 
   const lastMessage = activeThread?.messages[activeThread.messages.length - 1];
   const hasPendingApproval =
-    Boolean(lastMessage?.cards?.some((c) => c.type === 'approval')) ||
-    proactiveFeed.some((item) => item.status === 'active' && Boolean(item.actionId));
+    lastMessage?.cards?.some((c) => c.type === 'approval' && !c.decided) ?? false;
 
   const mascotState: MascotState = killSwitchActive
     ? 'sleeping'
-    : !hardware.connected
+    : !connection.connected
       ? 'offline'
       : hasPendingApproval
         ? 'approval'
@@ -1206,18 +809,16 @@ export default function App() {
         onNewChat={handleNewChat}
         onDeleteThread={handleDeleteThread}
         mascotState={isLive ? 'listening' : mascotState}
-        connected={hardware.connected}
+        connected={connection.connected}
       />
       <div className="relative flex min-w-0 flex-1 flex-col">
           {showSettings ? (
             <div className="flex min-h-0 flex-1 flex-col">
               <SettingsView
                 settings={settings}
-                hardware={hardware}
-                models={models}
+                connection={connection}
                 onUpdateSettings={updateSettings}
-                onUpdateHardware={updateHardware}
-                onUpdateModels={setModels}
+                onConnection={setConnection}
               />
             </div>
           ) : (
@@ -1228,9 +829,9 @@ export default function App() {
                   dueTasks={dueNow(wsTasks)}
                   isLive={isLive}
                   onLiveChange={setIsLive}
+                  loading={Boolean(activeThread?.unloaded)}
                   messages={activeThread?.messages ?? []}
                   settings={settings}
-                  hardware={hardware}
                   mascotState={mascotState}
                   isStreaming={isStreaming && streamingThreadId === activeThread?.id}
                   isGeneratingImage={isGeneratingImage}
@@ -1262,71 +863,22 @@ export default function App() {
               ) : activeTab === 'tasks' ? (
                 <TasksView
                   tasks={wsTasks}
+                  reminders={wsReminders}
+                  onDeleteReminder={(id) => void handleWsDeleteReminder(id)}
                   onCreate={handleWsCreateTask}
                   onUpdate={handleWsUpdateTask}
                   onDelete={handleWsDeleteTask}
                   onUndoDelete={async (t) => handleWsCreateTask({ title: t.title, priority: t.priority, dueDate: t.dueDate })}
                 />
-              ) : activeTab === 'settings' ? (
+              ) : (
                 <div className="flex min-h-0 flex-1 flex-col">
                   <SettingsView
                     settings={settings}
-                    hardware={hardware}
-                    models={models}
+                    connection={connection}
                     onUpdateSettings={updateSettings}
-                    onUpdateHardware={updateHardware}
-                    onUpdateModels={setModels}
+                    onConnection={setConnection}
                   />
                 </div>
-              ) : (
-                <SecondaryTab
-                  activeTab={activeTab}
-                  activityLoading={activityLoading}
-                  activityLog={activityLog}
-                  docInputRef={docInputRef}
-                  docStatus={docStatus}
-                  goals={goals}
-                  handleAddGoal={handleAddGoal}
-                  handleAddReminder={handleAddReminder}
-                  handleDeleteGoal={handleDeleteGoal}
-                  handleDeleteReminder={handleDeleteReminder}
-                  handleProactiveAction={handleProactiveAction}
-                  handleRefreshActivity={handleRefreshActivity}
-                  handleRunBriefing={handleRunBriefing}
-                  handleSaveToNotebook={handleSaveToNotebook}
-                  handleSaveToTasks={handleSaveToTasks}
-                  handleScanCalendar={handleScanCalendar}
-                  handleSendMessage={handleSendMessage}
-                  handleToggleGoalStep={handleToggleGoalStep}
-                  handleUploadDocFile={handleUploadDocFile}
-                  hardware={hardware}
-                  mascotState={mascotState}
-                  newGoalSteps={newGoalSteps}
-                  newGoalTitle={newGoalTitle}
-                  newReminderMinutes={newReminderMinutes}
-                  newReminderRepeat={newReminderRepeat}
-                  newReminderTitle={newReminderTitle}
-                  notebook={notebook}
-                  proactiveBusy={proactiveBusy}
-                  proactiveError={proactiveError}
-                  proactiveFeed={proactiveFeed}
-                  proactiveLoading={proactiveLoading}
-                  reminders={reminders}
-                  setActiveTab={setActiveTab}
-                  setNewGoalSteps={setNewGoalSteps}
-                  setNewGoalTitle={setNewGoalTitle}
-                  setNewReminderMinutes={setNewReminderMinutes}
-                  setNewReminderRepeat={setNewReminderRepeat}
-                  setNewReminderTitle={setNewReminderTitle}
-                  setShowGoalForm={setShowGoalForm}
-                  setShowReminderForm={setShowReminderForm}
-                  setShowSettings={setShowSettings}
-                  setTasks={setTasks}
-                  settings={settings}
-                  showGoalForm={showGoalForm}
-                  showReminderForm={showReminderForm}
-                  tasks={tasks}
-                />
               )}
 
               <BottomDock
@@ -1335,6 +887,8 @@ export default function App() {
               />
             </div>
           )}
+
+        <NoticeStack notices={notices} onDismiss={(id) => setNotices((prev) => prev.filter((n) => n.id !== id))} />
 
         <CommandPalette
           open={paletteOpen}

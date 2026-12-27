@@ -9,21 +9,12 @@ export interface ServerHealthResult {
   error?: string;
 }
 
-export interface ProactiveFeedItem {
-  id: string;
-  kind: 'briefing' | 'nudge';
-  title: string;
-  say: string;
-  cards: Card[];
-  actionId?: string | null;
-  status: 'active' | 'executed' | 'dismissed';
-  createdAt: number;
-}
-
 export interface StreamAgentChatParams {
   url: string;
   token: string;
   threadId?: string;
+  /** Names this reply, so it can be stopped. */
+  runId?: string;
   text: string;
   images?: string[];
   signal?: AbortSignal;
@@ -43,28 +34,11 @@ export interface RespondToApprovalParams {
   token: string;
   approvalId: string;
   approve: boolean;
+  runId?: string;
   signal?: AbortSignal;
   onSay: (delta: string) => void;
   onCard: (card: Card) => void;
   onChips: (chips: string[]) => void;
-}
-
-export interface ServerTask {
-  id: string;
-  title: string;
-  status: 'running' | 'paused' | 'done' | 'cancelled' | string;
-  prompt?: string;
-  steps?: Array<{ text: string; status: 'done' | 'running' | 'pending' }>;
-  created_at?: number;
-  updated_at?: number;
-}
-
-export interface ServerArtifact {
-  id: string;
-  title: string;
-  content: string;
-  kind?: string;
-  created_at?: number;
 }
 
 export interface ParsedSseEvent {
@@ -72,14 +46,14 @@ export interface ParsedSseEvent {
   data: unknown;
 }
 
-function normalizeUrl(url: string): string {
+export function serverUrl(url: string): string {
   const trimmed = url.trim().replace(/\/+$/, '');
   if (!trimmed) return 'http://127.0.0.1:8787';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   return `http://${trimmed}`;
 }
 
-function buildHeaders(token: string, json = false): Record<string, string> {
+export function serverHeaders(token: string, json = false): Record<string, string> {
   const headers: Record<string, string> = {};
   if (json) headers['Content-Type'] = 'application/json';
   const cleanToken = token.trim();
@@ -209,7 +183,7 @@ export async function checkServerHealth(
   url: string,
   token: string
 ): Promise<ServerHealthResult> {
-  const base = normalizeUrl(url);
+  const base = serverUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('Health check timed out')), 4000);
 
@@ -217,7 +191,7 @@ export async function checkServerHealth(
     const res = await fetch(`${base}/health`, {
       method: 'GET',
       mode: 'cors',
-      headers: buildHeaders(token),
+      headers: serverHeaders(token),
       signal: controller.signal,
     });
 
@@ -267,14 +241,15 @@ export async function checkServerHealth(
 export async function streamAgentChat(
   params: StreamAgentChatParams
 ): Promise<StreamAgentChatResult> {
-  const { url, token, threadId, text, images, signal, onSay, onCard, onChips } = params;
-  const base = normalizeUrl(url);
+  const { url, token, threadId, runId, text, images, signal, onSay, onCard, onChips } = params;
+  const base = serverUrl(url);
   const res = await fetch(`${base}/chat`, {
     method: 'POST',
     mode: 'cors',
-    headers: buildHeaders(token, true),
+    headers: serverHeaders(token, true),
     body: JSON.stringify({
       ...(threadId ? { threadId } : {}),
+      ...(runId ? { runId } : {}),
       text,
       ...(images && images.length > 0 ? { images } : {}),
     }),
@@ -292,13 +267,13 @@ export async function streamAgentChat(
 export async function respondToApproval(
   params: RespondToApprovalParams
 ): Promise<{ status: 'done' | 'paused'; approvalId?: string }> {
-  const { url, token, approvalId, approve, signal, onSay, onCard, onChips } = params;
-  const base = normalizeUrl(url);
+  const { url, token, approvalId, approve, runId, signal, onSay, onCard, onChips } = params;
+  const base = serverUrl(url);
   const res = await fetch(`${base}/approvals/${encodeURIComponent(approvalId)}`, {
     method: 'POST',
     mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({ approve }),
+    headers: serverHeaders(token, true),
+    body: JSON.stringify({ approve, ...(runId ? { runId } : {}) }),
     signal,
   });
 
@@ -311,194 +286,37 @@ export async function respondToApproval(
   return { status: result.status, approvalId: result.approvalId };
 }
 
-export async function fetchServerTasks(url: string, token: string): Promise<ServerTask[]> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/tasks`, {
-    method: 'GET',
-    mode: 'cors',
-    headers: buildHeaders(token),
-  });
-  if (!res.ok) throw new Error(`Failed to fetch tasks (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  return Array.isArray(data) ? (data as ServerTask[]) : [];
-}
-
-export async function createServerTask(
-  url: string,
-  token: string,
-  title: string,
-  prompt: string
-): Promise<ServerTask> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/tasks`, {
+/** Ends a reply on the PC. Closing the connection alone would leave the PC working on it. */
+export async function stopAgentRun(url: string, token: string, runId: string): Promise<void> {
+  await fetch(`${serverUrl(url)}/chat/stop`, {
     method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({ title, prompt }),
+    headers: serverHeaders(token, true),
+    body: JSON.stringify({ runId }),
   });
-  if (!res.ok) throw new Error(`Failed to create task (HTTP ${res.status})`);
-  return (await res.json()) as ServerTask;
 }
 
-export async function fetchServerArtifacts(url: string, token: string): Promise<ServerArtifact[]> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/artifacts`, {
-    method: 'GET',
-    mode: 'cors',
-    headers: buildHeaders(token),
-  });
-  if (!res.ok) throw new Error(`Failed to fetch artifacts (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  return Array.isArray(data) ? (data as ServerArtifact[]) : [];
+export interface ServerModels {
+  model: string;
+  /** True when server/.env decides, so there is nothing to pick. */
+  fixed: boolean;
+  models: Array<{ name: string; sizeBytes: number }>;
 }
 
-export async function saveServerArtifact(
-  url: string,
-  token: string,
-  title: string,
-  content: string,
-  kind?: string
-): Promise<ServerArtifact> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/artifacts`, {
+export async function fetchServerModels(url: string, token: string): Promise<ServerModels> {
+  const res = await fetch(`${serverUrl(url)}/models`, { headers: serverHeaders(token) });
+  if (!res.ok) throw new Error(`Could not read the models (HTTP ${res.status})`);
+  return (await res.json()) as ServerModels;
+}
+
+export async function setServerModel(url: string, token: string, model: string): Promise<void> {
+  const res = await fetch(`${serverUrl(url)}/model`, {
     method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({ title, content, ...(kind ? { kind } : {}) }),
+    headers: serverHeaders(token, true),
+    body: JSON.stringify({ model }),
   });
-  if (!res.ok) throw new Error(`Failed to save artifact (HTTP ${res.status})`);
-  return (await res.json()) as ServerArtifact;
-}
-
-function normalizeProactiveItem(raw: unknown): ProactiveFeedItem | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const record = raw as Record<string, unknown>;
-  const id = typeof record.id === 'string' ? record.id : '';
-  if (!id) return null;
-
-  let cards: Card[] = [];
-  if (Array.isArray(record.cards)) {
-    cards = record.cards as Card[];
-  } else if (typeof record.cards_json === 'string' && record.cards_json.trim()) {
-    try {
-      const parsed = JSON.parse(record.cards_json);
-      if (Array.isArray(parsed)) cards = parsed as Card[];
-    } catch {
-      cards = [];
-    }
-  }
-
-  const rawActionId = record.actionId !== undefined ? record.actionId : record.action_id;
-  const actionId = typeof rawActionId === 'string' ? rawActionId : null;
-
-  const rawCreated = record.createdAt !== undefined ? record.createdAt : record.created_at;
-  const createdAt = typeof rawCreated === 'number' ? rawCreated : Date.now();
-
-  const status =
-    record.status === 'executed' || record.status === 'dismissed' ? record.status : 'active';
-
-  return {
-    id,
-    kind: record.kind === 'nudge' ? 'nudge' : 'briefing',
-    title: typeof record.title === 'string' && record.title ? record.title : 'Proactive Update',
-    say: typeof record.say === 'string' ? record.say : '',
-    cards,
-    actionId,
-    status,
-    createdAt,
-  };
-}
-
-function extractProactiveList(data: unknown): ProactiveFeedItem[] {
-  const list = Array.isArray(data)
-    ? data
-    : data && typeof data === 'object' && Array.isArray((data as { items?: unknown }).items)
-      ? (data as { items: unknown[] }).items
-      : data && typeof data === 'object' && Array.isArray((data as { feed?: unknown }).feed)
-        ? (data as { feed: unknown[] }).feed
-        : [];
-  return list.map(normalizeProactiveItem).filter((item): item is ProactiveFeedItem => item !== null);
-}
-
-export async function fetchProactiveFeed(
-  url: string,
-  token: string
-): Promise<ProactiveFeedItem[]> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/proactive/feed`, {
-    method: 'GET',
-    mode: 'cors',
-    headers: buildHeaders(token),
-  });
-  if (!res.ok) throw new Error(`Failed to fetch proactive feed (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  return extractProactiveList(data);
-}
-
-export async function triggerBriefing(
-  url: string,
-  token: string
-): Promise<ProactiveFeedItem | null> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/proactive/briefing`, {
-    method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) throw new Error(`Failed to run morning briefing (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  if (data && typeof data === 'object' && 'item' in data) {
-    return normalizeProactiveItem((data as { item: unknown }).item);
-  }
-  return normalizeProactiveItem(data);
-}
-
-export async function triggerConflictScan(
-  url: string,
-  token: string
-): Promise<ProactiveFeedItem[]> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/proactive/scan`, {
-    method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) throw new Error(`Failed to scan calendar (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  const list = extractProactiveList(data);
-  if (list.length > 0) return list;
-  const single =
-    data && typeof data === 'object' && 'item' in data
-      ? normalizeProactiveItem((data as { item: unknown }).item)
-      : normalizeProactiveItem(data);
-  return single ? [single] : [];
-}
-
-export async function respondProactiveAction(
-  url: string,
-  token: string,
-  actionId: string,
-  execute: boolean
-): Promise<{ ok: boolean; status?: string }> {
-  const base = normalizeUrl(url);
-  const actionPath = execute ? 'execute' : 'dismiss';
-  const res = await fetch(`${base}/api/actions/${encodeURIComponent(actionId)}/${actionPath}`, {
-    method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(errText || `Action ${actionPath} failed (HTTP ${res.status})`);
-  }
-  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; status?: string };
-  return {
-    ok: data.ok ?? true,
-    status: typeof data.status === 'string' ? data.status : execute ? 'executed' : 'dismissed',
-  };
+  if (res.ok) return;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(body.error ?? `Could not switch the model (HTTP ${res.status})`);
 }
 
 export interface ServerThreadSummary {
@@ -509,15 +327,15 @@ export interface ServerThreadSummary {
 }
 
 export interface ServerThreadDetail extends ServerThreadSummary {
-  messages: Array<{ role: string; content: string; created_at?: number }>;
+  messages: Array<{ role: string; content: string; created_at?: number; images?: string[] }>;
 }
 
 export async function fetchServerThreads(url: string, token: string): Promise<ServerThreadSummary[]> {
-  const base = normalizeUrl(url);
+  const base = serverUrl(url);
   const res = await fetch(`${base}/threads`, {
     method: 'GET',
     mode: 'cors',
-    headers: buildHeaders(token, false),
+    headers: serverHeaders(token, false),
   });
   if (!res.ok) throw new Error(`GET /threads failed (HTTP ${res.status})`);
   const data = (await res.json()) as unknown;
@@ -529,11 +347,11 @@ export async function fetchServerThread(
   token: string,
   threadId: string
 ): Promise<ServerThreadDetail> {
-  const base = normalizeUrl(url);
+  const base = serverUrl(url);
   const res = await fetch(`${base}/threads/${encodeURIComponent(threadId)}`, {
     method: 'GET',
     mode: 'cors',
-    headers: buildHeaders(token, false),
+    headers: serverHeaders(token, false),
   });
   if (!res.ok) throw new Error(`GET /threads/${threadId} failed (HTTP ${res.status})`);
   return (await res.json()) as ServerThreadDetail;
@@ -544,11 +362,11 @@ export async function deleteServerThread(
   token: string,
   threadId: string
 ): Promise<void> {
-  const base = normalizeUrl(url);
+  const base = serverUrl(url);
   const res = await fetch(`${base}/threads/${encodeURIComponent(threadId)}`, {
     method: 'DELETE',
     mode: 'cors',
-    headers: buildHeaders(token, false),
+    headers: serverHeaders(token, false),
   });
   if (!res.ok && res.status !== 404) {
     throw new Error(`DELETE /threads/${threadId} failed (HTTP ${res.status})`);
@@ -556,11 +374,11 @@ export async function deleteServerThread(
 }
 
 export async function triggerServerKill(url: string, token: string): Promise<{ ok: boolean; killed: boolean }> {
-  const base = normalizeUrl(url);
+  const base = serverUrl(url);
   const res = await fetch(`${base}/pc/kill`, {
     method: 'POST',
     mode: 'cors',
-    headers: buildHeaders(token, true),
+    headers: serverHeaders(token, true),
     body: JSON.stringify({}),
   });
   if (!res.ok) throw new Error(`Kill switch failed (HTTP ${res.status})`);
@@ -568,30 +386,15 @@ export async function triggerServerKill(url: string, token: string): Promise<{ o
 }
 
 export async function resetServerKill(url: string, token: string): Promise<{ ok: boolean; killed: boolean }> {
-  const base = normalizeUrl(url);
+  const base = serverUrl(url);
   const res = await fetch(`${base}/pc/reset`, {
     method: 'POST',
     mode: 'cors',
-    headers: buildHeaders(token, true),
+    headers: serverHeaders(token, true),
     body: JSON.stringify({}),
   });
   if (!res.ok) throw new Error(`Reset kill switch failed (HTTP ${res.status})`);
   return (await res.json()) as { ok: boolean; killed: boolean };
-}
-
-export interface PcStatus {
-  os: string;
-  killSwitchActive: boolean;
-  allowlist: string[];
-  blockedApps: string[];
-  trustedTools: string[];
-  promptTokenEstimate: number;
-  recentActions: string[];
-}
-
-export interface PcSafetyPatch {
-  trustedTools?: string[];
-  allowlist?: string[];
 }
 
 export async function speakLocalText(
@@ -601,368 +404,13 @@ export async function speakLocalText(
 ): Promise<{ ok: boolean }> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: true };
-  const base = normalizeUrl(url);
+  const base = serverUrl(url);
   const res = await fetch(`${base}/pc/speak`, {
     method: 'POST',
     mode: 'cors',
-    headers: buildHeaders(token, true),
+    headers: serverHeaders(token, true),
     body: JSON.stringify({ text: trimmed }),
   });
   if (!res.ok) throw new Error(`Local TTS failed (HTTP ${res.status})`);
   return (await res.json().catch(() => ({ ok: true }))) as { ok: boolean };
-}
-
-export async function fetchPcStatus(url: string, token: string): Promise<PcStatus> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/pc/status`, {
-    method: 'GET',
-    mode: 'cors',
-    headers: buildHeaders(token, false),
-  });
-  if (!res.ok) throw new Error(`GET /pc/status failed (HTTP ${res.status})`);
-  return (await res.json()) as PcStatus;
-}
-
-export async function updatePcSafety(
-  url: string,
-  token: string,
-  patch: PcSafetyPatch
-): Promise<PcStatus> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/pc/safety`, {
-    method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify(patch),
-  });
-  if (!res.ok) throw new Error(`POST /pc/safety failed (HTTP ${res.status})`);
-  return (await res.json()) as PcStatus;
-}
-
-export type ReminderRepeat = 'none' | 'daily' | 'weekly';
-
-export interface ServerReminder {
-  id: string;
-  title: string;
-  triggerAt: number;
-  repeat: ReminderRepeat;
-  status: 'pending' | 'done';
-  createdAt: number;
-}
-
-export interface GoalStep {
-  text: string;
-  done: boolean;
-}
-
-export interface ServerGoal {
-  id: string;
-  title: string;
-  status: 'active' | 'done';
-  steps: GoalStep[];
-  createdAt: number;
-  updatedAt: number;
-}
-
-export interface ActivityEntry {
-  id: string;
-  tool: string;
-  path?: string;
-  status: string;
-  durationMs?: number;
-  timestamp: number;
-}
-
-function normalizeReminder(raw: unknown): ServerReminder | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const r = raw as Record<string, unknown>;
-  const id = typeof r.id === 'string' ? r.id : '';
-  const title = typeof r.title === 'string' ? r.title : '';
-  if (!id || !title) return null;
-  const triggerAt =
-    typeof r.triggerAt === 'number'
-      ? r.triggerAt
-      : typeof r.trigger_at === 'number'
-        ? r.trigger_at
-        : Date.now();
-  const repeat: ReminderRepeat =
-    r.repeat === 'daily' || r.repeat === 'weekly' ? r.repeat : 'none';
-  const status = r.status === 'done' ? 'done' : 'pending';
-  const createdAt =
-    typeof r.createdAt === 'number'
-      ? r.createdAt
-      : typeof r.created_at === 'number'
-        ? r.created_at
-        : Date.now();
-  return { id, title, triggerAt, repeat, status, createdAt };
-}
-
-function normalizeGoal(raw: unknown): ServerGoal | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const g = raw as Record<string, unknown>;
-  const id = typeof g.id === 'string' ? g.id : '';
-  const title = typeof g.title === 'string' ? g.title : '';
-  if (!id || !title) return null;
-  let rawSteps: unknown[] = [];
-  if (Array.isArray(g.steps)) {
-    rawSteps = g.steps;
-  } else if (typeof g.steps_json === 'string' && g.steps_json.trim()) {
-    try {
-      const parsed = JSON.parse(g.steps_json);
-      if (Array.isArray(parsed)) rawSteps = parsed;
-    } catch {
-      rawSteps = [];
-    }
-  }
-  const steps: GoalStep[] = rawSteps
-    .map((s) => {
-      if (typeof s === 'string') return { text: s, done: false };
-      if (s && typeof s === 'object') {
-        const rec = s as Record<string, unknown>;
-        const text = typeof rec.text === 'string' ? rec.text : '';
-        if (!text) return null;
-        return { text, done: Boolean(rec.done) };
-      }
-      return null;
-    })
-    .filter((s): s is GoalStep => s !== null);
-
-  const status = g.status === 'done' ? 'done' : 'active';
-  const createdAt =
-    typeof g.createdAt === 'number'
-      ? g.createdAt
-      : typeof g.created_at === 'number'
-        ? g.created_at
-        : Date.now();
-  const updatedAt =
-    typeof g.updatedAt === 'number'
-      ? g.updatedAt
-      : typeof g.updated_at === 'number'
-        ? g.updated_at
-        : createdAt;
-  return { id, title, status, steps, createdAt, updatedAt };
-}
-
-function normalizeActivity(raw: unknown, idx: number): ActivityEntry | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const a = raw as Record<string, unknown>;
-  const tool =
-    typeof a.tool === 'string'
-      ? a.tool
-      : typeof a.action === 'string'
-        ? a.action
-        : typeof a.kind === 'string'
-          ? a.kind
-          : 'action';
-  const path =
-    typeof a.path === 'string'
-      ? a.path
-      : typeof a.target === 'string'
-        ? a.target
-        : typeof a.detail === 'string'
-          ? a.detail
-          : undefined;
-  const status =
-    typeof a.status === 'string'
-      ? a.status
-      : typeof a.decision === 'string'
-        ? a.decision
-        : a.ok === false
-          ? 'denied'
-          : 'ok';
-  const durationMs =
-    typeof a.durationMs === 'number'
-      ? a.durationMs
-      : typeof a.duration_ms === 'number'
-        ? a.duration_ms
-        : typeof a.ms === 'number'
-          ? a.ms
-          : undefined;
-  const timestamp =
-    typeof a.timestamp === 'number'
-      ? a.timestamp
-      : typeof a.ts === 'number'
-        ? a.ts
-        : typeof a.created_at === 'number'
-          ? a.created_at
-          : typeof a.time === 'string'
-            ? Date.parse(a.time) || Date.now()
-            : Date.now();
-  const id = typeof a.id === 'string' ? a.id : `act-${timestamp}-${idx}`;
-  return { id, tool, path, status, durationMs, timestamp };
-}
-
-export async function fetchReminders(url: string, token: string): Promise<ServerReminder[]> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/reminders`, {
-    method: 'GET',
-    mode: 'cors',
-    headers: buildHeaders(token, false),
-  });
-  if (!res.ok) throw new Error(`GET /reminders failed (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  const list = Array.isArray(data)
-    ? data
-    : data && typeof data === 'object' && Array.isArray((data as { reminders?: unknown }).reminders)
-      ? (data as { reminders: unknown[] }).reminders
-      : [];
-  return list.map(normalizeReminder).filter((r): r is ServerReminder => r !== null);
-}
-
-export async function createReminder(
-  url: string,
-  token: string,
-  params: { title: string; triggerAt: number; repeat?: ReminderRepeat }
-): Promise<ServerReminder> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/reminders`, {
-    method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({
-      title: params.title,
-      trigger_at: params.triggerAt,
-      triggerAt: params.triggerAt,
-      repeat: params.repeat ?? 'none',
-    }),
-  });
-  if (!res.ok) throw new Error(`POST /reminders failed (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  const normalized = normalizeReminder(data);
-  if (!normalized) throw new Error('Invalid reminder response');
-  return normalized;
-}
-
-export async function deleteReminder(
-  url: string,
-  token: string,
-  id: string
-): Promise<{ ok: boolean }> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/reminders/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-    mode: 'cors',
-    headers: buildHeaders(token, false),
-  });
-  if (!res.ok) throw new Error(`DELETE /reminders/${id} failed (HTTP ${res.status})`);
-  return { ok: true };
-}
-
-export async function fetchGoals(url: string, token: string): Promise<ServerGoal[]> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/goals`, {
-    method: 'GET',
-    mode: 'cors',
-    headers: buildHeaders(token, false),
-  });
-  if (!res.ok) throw new Error(`GET /goals failed (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  const list = Array.isArray(data)
-    ? data
-    : data && typeof data === 'object' && Array.isArray((data as { goals?: unknown }).goals)
-      ? (data as { goals: unknown[] }).goals
-      : [];
-  return list.map(normalizeGoal).filter((g): g is ServerGoal => g !== null);
-}
-
-export async function createGoal(
-  url: string,
-  token: string,
-  params: { title: string; steps: string[] }
-): Promise<ServerGoal> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/goals`, {
-    method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) throw new Error(`POST /goals failed (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-  const normalized = normalizeGoal(data);
-  if (!normalized) throw new Error('Invalid goal response');
-  return normalized;
-}
-
-export async function toggleGoalStep(
-  url: string,
-  token: string,
-  goalId: string,
-  stepIndex: number,
-  done: boolean
-): Promise<ServerGoal | null> {
-  const base = normalizeUrl(url);
-  const res = await fetch(
-    `${base}/goals/${encodeURIComponent(goalId)}/steps/${stepIndex}`,
-    {
-      method: 'POST',
-      mode: 'cors',
-      headers: buildHeaders(token, true),
-      body: JSON.stringify({ done }),
-    }
-  );
-  if (!res.ok) throw new Error(`POST /goals/${goalId}/steps/${stepIndex} failed (HTTP ${res.status})`);
-  const data = (await res.json().catch(() => null)) as unknown;
-  return normalizeGoal(data);
-}
-
-export async function deleteGoal(
-  url: string,
-  token: string,
-  goalId: string
-): Promise<{ ok: boolean }> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/goals/${encodeURIComponent(goalId)}`, {
-    method: 'DELETE',
-    mode: 'cors',
-    headers: buildHeaders(token, false),
-  });
-  if (!res.ok) throw new Error(`DELETE /goals/${goalId} failed (HTTP ${res.status})`);
-  return { ok: true };
-}
-
-export async function uploadDocument(
-  url: string,
-  token: string,
-  filename: string,
-  text: string
-): Promise<ServerArtifact> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/documents`, {
-    method: 'POST',
-    mode: 'cors',
-    headers: buildHeaders(token, true),
-    body: JSON.stringify({ filename, text }),
-  });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(errText || `POST /documents failed (HTTP ${res.status})`);
-  }
-  return (await res.json()) as ServerArtifact;
-}
-
-export async function fetchActivity(url: string, token: string): Promise<ActivityEntry[]> {
-  const base = normalizeUrl(url);
-  const res = await fetch(`${base}/activity`, {
-    method: 'GET',
-    mode: 'cors',
-    headers: buildHeaders(token, false),
-  });
-  if (!res.ok) throw new Error(`GET /activity failed (HTTP ${res.status})`);
-  const data = (await res.json()) as unknown;
-
-  const rawList: unknown[] = [];
-  if (Array.isArray(data)) {
-    rawList.push(...data);
-  } else if (data && typeof data === 'object') {
-    const rec = data as { actions?: unknown; entries?: unknown; approvals?: unknown };
-    if (Array.isArray(rec.actions)) rawList.push(...rec.actions);
-    if (Array.isArray(rec.entries)) rawList.push(...rec.entries);
-    if (Array.isArray(rec.approvals)) rawList.push(...rec.approvals);
-  }
-
-  return rawList
-    .map((item, idx) => normalizeActivity(item, idx))
-    .filter((entry): entry is ActivityEntry => entry !== null)
-    .sort((a, b) => b.timestamp - a.timestamp);
 }

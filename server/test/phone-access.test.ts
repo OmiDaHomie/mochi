@@ -86,7 +86,7 @@ describe('phone access', () => {
   it('keeps safety, credentials, updates and pairing on the PC, on either route in', async () => {
     await phone.enable();
     const token = phone.token()!;
-    for (const path of ['/pc/safety', '/pc/live/permissions', '/auth/google/credentials', '/update/apply', '/phone/rotate', '/phone/disable']) {
+    for (const path of ['/pc/safety', '/pc/live/permissions', '/pc/live/toggle', '/pc/voice/start', '/pc/voice/stop', '/auth/google/credentials', '/update/apply', '/phone/rotate', '/phone/disable']) {
       expect(await call(path, { token, method: 'POST' }), path).toBe(403);
       expect(await call(path, { token, method: 'POST', port: mainPort, host: 'pc.example.ts.net' }), path).toBe(403);
     }

@@ -21,7 +21,6 @@ export interface AppSettings {
   visionEnabled: boolean;
   localHistory: boolean;
   streamResponses: boolean;
-  localFileAccess: boolean;
   flavour: FlavourTheme;
   showDebugStats: boolean;
 }
@@ -35,21 +34,15 @@ export interface GeneratedImage {
   source: 'local' | 'demo';
 }
 
-export interface HardwareStats {
-  gpuName: string;
-  vramUsedGb: number;
-  vramTotalGb: number;
-  tokensPerSec: number;
-  connectionMode: string;
-  ollamaVersion: string;
+export interface ConnectionStatus {
   connected: boolean;
   pingMs: number | null;
+  ollamaVersion?: string;
 }
 
 export interface OllamaModel {
   name: string;
   parameterSize?: string;
-  vramGb?: number;
   sizeBytes?: number;
 }
 
@@ -57,7 +50,7 @@ export interface QuickAction {
   id: string;
   icon: string;
   label: string;
-  action: 'plan-itinerary' | 'check-folder' | 'hardware-stats' | 'prompt';
+  action: 'plan-itinerary' | 'check-folder' | 'prompt';
   prompt?: string;
 }
 
@@ -71,6 +64,8 @@ export interface ChatMessage {
   cardType?: 'japan-album' | 'kyoto-map';
   quickActions?: QuickAction[];
   generatedImage?: GeneratedImage;
+  /** Never sent to the server, so it has to be kept here. */
+  localOnly?: boolean;
   cards?: Card[];
   chips?: string[];
 }
@@ -80,9 +75,11 @@ export interface ChatThread {
   title: string;
   updatedAt: number;
   messages: ChatMessage[];
+  /** Known from the list on the server, but its messages have not been fetched yet. */
+  unloaded?: boolean;
 }
 
-export type DockTab = 'chat' | 'notebook' | 'tasks' | 'settings' | 'insights' | 'widgets';
+export type DockTab = 'chat' | 'notebook' | 'tasks' | 'settings';
 
 export interface DisplayInfo {
   index: number;

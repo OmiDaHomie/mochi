@@ -1,4 +1,4 @@
-import { parseMuseReply, type Card, type MuseReply } from '../../src/lib/cardProtocol.ts';
+import { parseMuseReply, type ApprovalCard, type Card, type MuseReply } from '../../src/lib/cardProtocol.ts';
 import { addMessage, ensureThread, getMemory, getMessages, type Db, type StoredMessage, type ToolCall } from './db.ts';
 import type { ChatFn } from './ollama.ts';
 import { contextTrust, isOutgoingTool, needsTrustApproval } from './contentTrust.ts';
@@ -8,13 +8,14 @@ import { loadMemoryFiles } from './memoryFiles.ts';
 import { buildMemoryBlock, loadNotebook, looksLikeCredential } from './notebook.ts';
 import { getLiveRuntime } from './live/index.ts';
 import { emitOverlay, getLiveMode } from './pc/overlayBus.ts';
-import type { PlatformAdapter } from './pc/platform.ts';
-import { executePcAction, routeFastCommand } from './pc/router.ts';
+import type { PlatformAdapter, WindowTarget } from './pc/platform.ts';
+import { executePcAction, routeFastCommand, windowFor } from './pc/router.ts';
 import { matchRoutineTrigger, runSavedRoutine } from './routines.ts';
 import { describePcAction, evaluateSafety, getKillSignal, isKillSwitchActive, type ActionSource, type PcToolName, type SafetyConfig } from './pc/safety.ts';
 import { getLastUiSnapshot } from './pc/uiAutomation.ts';
-import { createPlatformAdapter } from './pc/windows.ts';
+import { createPlatformAdapter, currentAdapter } from './pc/windows.ts';
 
+const STAYS_HOME = 'Nothing leaves home — it stays just between us.';
 export const MAX_TOOL_STEPS = 6;
 /** How much of a thread the model sees. Trust decisions use the same window. */
 const HISTORY_WINDOW = 30;
@@ -35,15 +36,57 @@ export interface AgentDeps {
   auditLogPath?: string;
 }
 
+/** Stores a question for the person, together with its card, so it comes back when the chat is reopened. */
+export function askApproval(
+  db: Db,
+  q: {
+    threadId: string;
+    tool: string;
+    args: Record<string, unknown>;
+    action: string;
+    detail: string;
+    /** Text above the card, unless the chat already holds it. */
+    say?: string;
+    target?: WindowTarget;
+  },
+): ApprovalCard {
+  const card: ApprovalCard = { type: 'approval', id: crypto.randomUUID(), action: q.action, detail: q.detail };
+  db.prepare(
+    'INSERT INTO approvals (id, thread_id, tool, args, card_json, target_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  ).run(
+    card.id,
+    q.threadId,
+    q.tool,
+    JSON.stringify(q.args),
+    JSON.stringify({ say: q.say ?? '', card }),
+    q.target ? JSON.stringify(q.target) : null,
+    Date.now(),
+  );
+  return card;
+}
+
+/** A chat as the screen shows it: the messages, with each question put back where it was asked. */
+export function threadView(db: Db, threadId: string): StoredMessage[] {
+  const asked = db
+    .prepare('SELECT card_json, status, created_at FROM approvals WHERE thread_id = ? AND card_json IS NOT NULL ORDER BY created_at, rowid')
+    .all(threadId) as Array<{ card_json: string; status: string; created_at: number }>;
+  const questions = asked.map((q): StoredMessage => {
+    const { say, card } = JSON.parse(q.card_json) as { say: string; card: ApprovalCard };
+    const decided = q.status === 'pending' ? {} : { decided: q.status };
+    return { role: 'assistant', content: JSON.stringify({ say, cards: [{ ...card, ...decided }], chips: [] }), created_at: q.created_at };
+  });
+  const out: StoredMessage[] = [];
+  for (const m of getMessages(db, threadId)) {
+    while (questions.length > 0 && questions[0].created_at! < m.created_at!) out.push(questions.shift()!);
+    out.push(m);
+  }
+  return [...out, ...questions];
+}
+
 export type AgentResult =
   | { status: 'complete'; threadId: string; reply: MuseReply; quality: 'valid' | 'repaired' | 'fallback' }
-  | { status: 'paused'; threadId: string; approvalId: string }
-  | { status: 'cancelled'; threadId: string };
+  | { status: 'paused'; threadId: string; approvalId: string };
 
-export interface LoopHooks {
-  onTool?: (name: string) => void;
-  isCancelled?: () => boolean;
-}
 
 const MOCHI_V3_SYSTEM_PROMPT = `/no_think
 You are Mochi, a small toasted-rice-spirit with cat ears living on the user's Home PC.
@@ -136,9 +179,6 @@ export function extractAndSaveMemories(db: Db, text: string): string[] {
     saved.push(k);
   };
 
-  const preferMatch = text.match(/\bI prefer ([^.!?\n]{3,80})/i);
-  if (preferMatch) upsert('preference', preferMatch[1]);
-
   const favMatch = text.match(/\bmy favorite ([a-z0-9 ]{2,25}) is ([^.!?\n]{2,60})/i);
   if (favMatch) upsert(`favorite_${favMatch[1]}`, favMatch[2]);
 
@@ -155,7 +195,8 @@ export async function runChat(
   deps: AgentDeps,
   input: { threadId?: string; text: string; images?: string[]; source?: ActionSource },
   emit: Emit,
-  hooks?: LoopHooks,
+  /** Aborted when the person presses stop. */
+  signal?: AbortSignal,
 ): Promise<AgentResult> {
   const threadId = ensureThread(deps.db, input.threadId, input.text);
   addMessage(deps.db, threadId, { role: 'user', content: input.text, images: input.images });
@@ -189,6 +230,7 @@ export async function runChat(
       adapter: deps.pcAdapter,
       config: deps.safetyConfig,
       logPath: deps.auditLogPath,
+      signal,
     });
     const reply: MuseReply = { say: rRes.message, cards: [], chips: [] };
     addMessage(deps.db, threadId, { role: 'assistant', content: JSON.stringify(reply) });
@@ -212,21 +254,19 @@ export async function runChat(
     });
 
     if (res.status === 'require_approval') {
-      const approvalId = crypto.randomUUID();
-      deps.db
-        .prepare('INSERT INTO approvals (id, thread_id, tool, args, status, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(approvalId, threadId, `pc:${routed.tool}`, JSON.stringify(routed.args), 'pending', Date.now());
-      const desc = describePcAction(routed.tool, routed.args);
-      emit({ event: 'say', data: { text: desc.question } });
-      emit({
-        event: 'card',
-        data: {
-          type: 'approval',
-          id: approvalId,
-          action: desc.action,
-          detail: 'Nothing leaves home — it stays just between us.',
-        },
+      const desc = describePcAction(routed.tool, routed.args, res.target);
+      const card = askApproval(deps.db, {
+        threadId,
+        tool: `pc:${routed.tool}`,
+        args: routed.args,
+        action: desc.action,
+        detail: desc.detail || STAYS_HOME,
+        say: desc.question,
+        target: res.target,
       });
+      const approvalId = card.id;
+      emit({ event: 'say', data: { text: desc.question } });
+      emit({ event: 'card', data: card });
       emit({ event: 'done', data: { threadId, status: 'paused', approvalId } });
       return { status: 'paused', threadId, approvalId };
     }
@@ -244,7 +284,7 @@ export async function runChat(
     return { status: 'complete', threadId, reply, quality: 'valid' };
   }
 
-  return loop(deps, threadId, emit, hooks);
+  return loop(deps, threadId, emit, signal);
 }
 
 export async function resumeApproval(
@@ -252,10 +292,10 @@ export async function resumeApproval(
   approvalId: string,
   approve: boolean,
   emit: Emit,
-  hooks?: LoopHooks,
+  signal?: AbortSignal,
 ): Promise<AgentResult> {
   const row = deps.db.prepare('SELECT * FROM approvals WHERE id = ?').get(approvalId) as
-    | { thread_id: string; tool: string; args: string; status: string }
+    | { thread_id: string; tool: string; args: string; status: string; target_json: string | null }
     | undefined;
   if (!row) throw new HttpError(404, 'approval not found');
   if (row.status !== 'pending') throw new HttpError(409, `approval already ${row.status}`);
@@ -263,6 +303,7 @@ export async function resumeApproval(
     .prepare('UPDATE approvals SET status = ?, decided_at = ? WHERE id = ?')
     .run(approve ? 'approved' : 'denied', Date.now(), approvalId);
 
+  const target = row.target_json ? (JSON.parse(row.target_json) as WindowTarget) : undefined;
   if (row.tool.startsWith('pc:')) {
     const pcTool = row.tool.slice(3) as PcToolName;
     const args = JSON.parse(row.args) as Record<string, unknown>;
@@ -276,6 +317,7 @@ export async function resumeApproval(
             adapter: deps.pcAdapter ?? createPlatformAdapter(),
             config: deps.safetyConfig,
             approved: true,
+            target,
             logPath: deps.auditLogPath,
           })
         ).message
@@ -296,10 +338,11 @@ export async function resumeApproval(
         safetyConfig: deps.safetyConfig,
         auditLogPath: deps.auditLogPath,
         approved: true,
-      }, { activeApp: getLastUiSnapshot()?.app }).catch((e: unknown) => ({ error: (e as Error).message }))
+        target,
+      }, { activeApp: target?.app ?? getLastUiSnapshot()?.app }).catch((e: unknown) => ({ error: (e as Error).message }))
     : { approved: false, note: 'The user declined. Do not do it; offer alternatives.' };
   addMessage(deps.db, row.thread_id, { role: 'tool', tool_name: row.tool, content: JSON.stringify(result) });
-  return loop(deps, row.thread_id, emit, hooks);
+  return loop(deps, row.thread_id, emit, signal);
 }
 
 export class HttpError extends Error {
@@ -308,7 +351,15 @@ export class HttpError extends Error {
   }
 }
 
-async function loop(deps: AgentDeps, threadId: string, emit: Emit, hooks?: LoopHooks): Promise<AgentResult> {
+function stripStreamingDelta(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^[\s\S]*?<\/think>\s*/i, '')
+    .replace(/\p{Extended_Pictographic}/gu, '')
+    .replace(/[^\S\n]{2,}/g, ' ');
+}
+
+async function loop(deps: AgentDeps, threadId: string, emit: Emit, stop?: AbortSignal): Promise<AgentResult> {
   const { db, chat } = deps;
   const history = (): StoredMessage[] => [
     { role: 'system', content: systemPrompt(db) },
@@ -330,27 +381,21 @@ async function loop(deps: AgentDeps, threadId: string, emit: Emit, hooks?: LoopH
   const emittedChips: string[] = [];
   const turnState: { openedPage?: { title: string; url: string } } = {};
   // A kill during this run ends it. If the switch was already on, chatting still works and the gate refuses actions.
-  const killSignal = isKillSwitchActive() ? undefined : getKillSignal();
-  const stopped = () =>
-    finish(deps, threadId, 'Stopped.', emit, { alreadyStreamed: false, emittedCards, emittedChips });
+  const signals = [stop, isKillSwitchActive() ? undefined : getKillSignal()].filter((x) => x !== undefined);
+  const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
+  // Keeps what was already written on screen, so the saved chat matches it.
+  const stopped = (said = '') =>
+    finish(deps, threadId, said.trim() || 'Stopped.', emit, { alreadyStreamed: Boolean(said.trim()), emittedCards, emittedChips });
 
   for (let step = 0; step <= MAX_TOOL_STEPS; step++) {
-    if (hooks?.isCancelled?.()) return { status: 'cancelled', threadId };
-    if (killSignal?.aborted) return stopped();
+    if (signal?.aborted) return stopped();
     let streamedSay = '';
-function stripStreamingDelta(text: string): string {
-  return text
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/^[\s\S]*?<\/think>\s*/i, '')
-    .replace(/\p{Extended_Pictographic}/gu, '')
-    .replace(/\s{2,}/g, ' ');
-}
 
     let inThink = false;
     // Stream replies live, except right after browser_open so we can strip any hallucinated
     // "I don't know / can't see what's in it" filler before it hits the UI.
     const request = chat({
-      signal: killSignal,
+      signal,
       messages: history(),
       tools: step < MAX_TOOL_STEPS,
       onToken:
@@ -386,11 +431,10 @@ function stripStreamingDelta(text: string): string {
           : undefined,
     });
     const msg = await request.catch((e: unknown) => {
-      if (killSignal?.aborted) return null;
+      if (signal?.aborted) return null;
       throw e;
     });
-    if (hooks?.isCancelled?.()) return { status: 'cancelled', threadId };
-    if (!msg || killSignal?.aborted) return stopped();
+    if (!msg || signal?.aborted) return stopped(streamedSay);
     const calls = msg.tool_calls ?? [];
     if (calls.length === 0) {
       return finish(deps, threadId, msg.content, emit, {
@@ -404,9 +448,7 @@ function stripStreamingDelta(text: string): string {
 
     addMessage(db, threadId, { role: 'assistant', content: msg.content, tool_calls: calls });
     for (const call of calls) {
-      if (hooks?.isCancelled?.()) return { status: 'cancelled', threadId };
-      if (killSignal?.aborted) return stopped();
-      hooks?.onTool?.(call.function?.name ?? 'unknown');
+      if (signal?.aborted) return stopped();
       const paused = await runTool(deps, threadId, call, msg.content, emit, emittedCards, emittedChips, turnState);
       if (paused) return { status: 'paused', threadId, approvalId: paused };
     }
@@ -414,9 +456,19 @@ function stripStreamingDelta(text: string): string {
   return finish(deps, threadId, '', emit, { alreadyStreamed: false, emittedCards, emittedChips });
 }
 
-/** Approval wording for tools that only need a yes because of what is already in the conversation. */
-function describeTrustApproval(name: string, args: Record<string, unknown>): { question: string; action: string } | null {
+/** "create_event" as "Create event". */
+const humanize = (name: string) => (name.charAt(0).toUpperCase() + name.slice(1)).replace(/_/g, ' ');
+
+/** What the card says for everything that isn't a pc_* tool. It always shows what will actually run. */
+function describeToolCall(name: string, args: Record<string, unknown>): { question: string; action: string; detail?: string } {
   switch (name) {
+    // The only tool that describes itself, because all it does is ask.
+    case 'request_approval':
+      return {
+        question: 'I need your OK before I go ahead.',
+        action: String(args.action || 'Go ahead'),
+        detail: typeof args.detail === 'string' ? args.detail : undefined,
+      };
     case 'fetch_webpage':
     case 'browser_open':
       return { question: 'Do you want me to open this link?', action: `Open ${String(args.url ?? 'a link')}` };
@@ -426,8 +478,27 @@ function describeTrustApproval(name: string, args: Record<string, unknown>): { q
       return { question: 'Do you want me to remember this?', action: `Remember "${String(args.key ?? '')}: ${String(args.value ?? '')}"` };
     case 'save_routine':
       return { question: 'Do you want me to save this routine?', action: `Save routine "${String(args.name ?? '')}": ${JSON.stringify(args.steps ?? [])}` };
+    case 'browser_click': {
+      const what = String(args.target ?? 'that element');
+      return { question: `Do you want me to click "${what}" in the browser?`, action: `Click "${what}" in the browser` };
+    }
+    case 'browser_fill': {
+      const field = String(args.field ?? 'that field');
+      return {
+        question: `Do you want me to fill "${field}" in the browser?`,
+        action: `Fill "${field}" in the browser`,
+        detail: String(args.value ?? ''),
+      };
+    }
     default:
-      return null;
+      return {
+        question: 'I need your OK before I go ahead.',
+        action: humanize(name),
+        detail: Object.entries(args)
+          .filter(([, v]) => v !== undefined && v !== null && v !== '')
+          .map(([k, v]) => `${humanize(k.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase())}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`)
+          .join('\n'),
+      };
   }
 }
 
@@ -474,13 +545,20 @@ async function runTool(
     const matched = activeSnap?.elements.find((e) => e.id === args.id);
     if (matched) pcArgsForSafety = { ...args, target: matched.name };
   }
+  let target: WindowTarget | undefined;
   if (tool.name.startsWith('pc_')) {
     const pcTool = tool.name.slice(3) as PcToolName;
+    const adapter = currentAdapter(deps.pcAdapter);
+    // An element belongs to the window it was found in. Everything else acts on the window the person is using.
+    target =
+      pcTool === 'click_element' && activeSnap?.hwnd
+        ? { handle: activeSnap.hwnd, app: activeSnap.app ?? '', title: activeSnap.title ?? '' }
+        : adapter && (await windowFor(pcTool, adapter).catch(() => undefined));
     const safety = evaluateSafety({
       tool: pcTool,
       args: pcArgsForSafety,
       config: deps.safetyConfig,
-      activeApp: activeSnap?.app,
+      activeApp: target?.app ?? activeSnap?.app,
     });
     // A refusal needs no approval card: the gate below turns it into a tool result and logs it.
     mustApprove = safety.decision === 'require_approval';
@@ -490,47 +568,31 @@ async function runTool(
   mustApprove = !refused && (mustApprove || trustApproval);
 
   if (mustApprove) {
-    const id = crypto.randomUUID();
-    db.prepare('INSERT INTO approvals (id, thread_id, tool, args, created_at) VALUES (?, ?, ?, ?, ?)').run(
-      id, threadId, tool.name, JSON.stringify(args), Date.now(),
-    );
-    const pcDesc = tool.name.startsWith('pc_')
-      ? describePcAction(tool.name.slice(3) as PcToolName, pcArgsForSafety)
-      : tool.name === 'browser_click'
-        ? {
-            question: `Do you want me to click "${String(args.target ?? 'that element')}" in the browser?`,
-            action: `Click "${String(args.target ?? 'element')}" in the browser`,
-          }
-        : tool.name === 'browser_fill'
-          ? {
-              question: `Do you want me to fill "${String(args.field ?? 'that field')}" in the browser?`,
-              action: `Fill "${String(args.field ?? 'field')}" in the browser`,
-            }
-          : describeTrustApproval(tool.name, args);
-    const action =
-      // Only request_approval describes itself; for real tools the card states what will actually run.
-      tool.name === 'request_approval' && typeof args.action === 'string'
-        ? args.action
-        : pcDesc
-          ? pcDesc.action
-          : tool.name;
-    const detail =
-      tool.name === 'request_approval' && typeof args.detail === 'string'
-        ? args.detail
-        : trustApproval
-          ? trustDetail(tool.name, args, contextTrust(visible).private)
-          : pcDesc
-            ? isOutgoingTool(tool.name)
-              ? 'This goes out to the internet.'
-              : 'Nothing leaves home — it stays just between us.'
+    const desc = tool.name.startsWith('pc_')
+      ? describePcAction(tool.name.slice(3) as PcToolName, pcArgsForSafety, target)
+      : describeToolCall(tool.name, args);
+    const why = trustApproval
+      ? trustDetail(tool.name, args, contextTrust(visible).private)
+      : desc.detail
+        ? ''
+        : isOutgoingTool(tool.name)
+          ? 'This goes out to the internet.'
+          : tool.name.startsWith('pc_')
+            ? STAYS_HOME
             : 'Just checking before I go ahead.';
-    emit({
-      event: 'say',
-      data: { text: content.trim() || pcDesc?.question || 'I need your OK before I go ahead.' },
+    const card = askApproval(db, {
+      threadId,
+      tool: tool.name,
+      args,
+      action: desc.action,
+      detail: [desc.detail, why].filter(Boolean).join('\n\n'),
+      say: content.trim() ? undefined : desc.question,
+      target,
     });
-    emit({ event: 'card', data: { type: 'approval', id, action, detail } });
-    emit({ event: 'done', data: { threadId, status: 'paused', approvalId: id } });
-    return id;
+    emit({ event: 'say', data: { text: content.trim() || desc.question } });
+    emit({ event: 'card', data: card });
+    emit({ event: 'done', data: { threadId, status: 'paused', approvalId: card.id } });
+    return card.id;
   }
 
   let result: unknown;
@@ -544,8 +606,9 @@ async function runTool(
         pcAdapter: deps.pcAdapter,
         safetyConfig: deps.safetyConfig,
         auditLogPath: deps.auditLogPath,
+        target,
       },
-      { activeApp: activeSnap?.app, safetyArgs: pcArgsForSafety },
+      { activeApp: target?.app ?? activeSnap?.app, safetyArgs: pcArgsForSafety },
     );
     if (tool.name === 'emit_card') {
       const card = normalizeEmittedCard(args);

@@ -2,15 +2,10 @@ import { performance } from 'node:perf_hooks';
 import {
   LiveController,
   ScreenAwarenessService,
-  UndoManager,
   WorkingMemoryStore,
-  captureUserContext,
   planSafeCorrection,
   rankUiElements,
-  resolveContextReference,
-  selectExecutionStrategy,
   selectReplyChannel,
-  shouldUseOcrFallback,
   verifyActionOutcome,
 } from '../src/live/index.ts';
 import { defaultSafetyConfig, evaluateSafety } from '../src/pc/safety.ts';
@@ -75,24 +70,7 @@ async function main() {
   );
 
   results.push(
-    await runCase('2. "Explain this error"', async () => {
-      const aw = new ScreenAwarenessService({
-        inspectWindow: async () => sampleWindow,
-        inspectCursor: async () => ({ ok: true, x: 100, y: 50, role: 'Text', name: 'TS2304 Cannot find name' }),
-      });
-      aw.setActive(true);
-      const ctx = await captureUserContext({ awareness: aw });
-      const ref = resolveContextReference('Explain this error', ctx);
-      return {
-        passed: ref.kind === 'error' && ref.resolvedText.includes('TS2304'),
-        steps: 1,
-        note: `Resolved -> ${ref.resolvedText}`,
-      };
-    }),
-  );
-
-  results.push(
-    await runCase('3. "Show me where to export"', async () => {
+    await runCase('2. "Show me where to export"', async () => {
       const ranked = rankUiElements(sampleWindow.elements, 'Export PDF');
       const ch = selectReplyChannel("Show me where to export", Boolean(ranked.best));
       return {
@@ -104,24 +82,7 @@ async function main() {
   );
 
   results.push(
-    await runCase('4. "Click the second one"', async () => {
-      const aw = new ScreenAwarenessService({
-        inspectWindow: async () => sampleWindow,
-        inspectCursor: async () => ({ ok: true, x: 190, y: 50, role: 'Button', name: 'Export PDF' }),
-      });
-      aw.setActive(true);
-      const ctx = await captureUserContext({ awareness: aw });
-      const ref = resolveContextReference('Click the second one', ctx);
-      return {
-        passed: ref.kind === 'ordinal_element' && ref.elementName === 'Export PDF',
-        steps: 1,
-        note: `Ordinal resolved to ${ref.elementName}`,
-      };
-    }),
-  );
-
-  results.push(
-    await runCase('5. "Open Notepad and write a list" (routing + safety)', async () => {
+    await runCase('3. "Open Notepad and write a list" (routing + safety)', async () => {
       const openSafe = evaluateSafety({ tool: 'open_app', args: { name: 'notepad' }, config: defaultSafetyConfig() });
       const typeSafe = evaluateSafety({ tool: 'type_text', args: { text: '- Milk' }, config: defaultSafetyConfig() });
       const fast = routeFastCommand('open notepad');
@@ -134,7 +95,7 @@ async function main() {
   );
 
   results.push(
-    await runCase('6. "Stop" instant halt', async () => {
+    await runCase('4. "Stop" instant halt', async () => {
       const ctrl = new LiveController();
       const gen = ctrl.startTask();
       const res = ctrl.handleInstantCommand('stop');
@@ -148,7 +109,7 @@ async function main() {
   );
 
   results.push(
-    await runCase('7. Mid-task steering queue', async () => {
+    await runCase('5. Mid-task steering queue', async () => {
       const ctrl = new LiveController();
       ctrl.startTask();
       ctrl.pushSteering('export as PDF instead of CSV');
@@ -162,7 +123,7 @@ async function main() {
   );
 
   results.push(
-    await runCase('8. "Let me take over" / "Continue"', async () => {
+    await runCase('6. "Let me take over" / "Continue"', async () => {
       const ctrl = new LiveController();
       ctrl.startTask();
       const sur = ctrl.handleInstantCommand('let me do it');
@@ -176,28 +137,7 @@ async function main() {
   );
 
   results.push(
-    await runCase('9. "Undo"', async () => {
-      const undo = new UndoManager();
-      let restored = false;
-      undo.push({
-        kind: 'setting_change',
-        description: 'Restore theme',
-        rollback: async () => {
-          restored = true;
-          return { ok: true, message: 'Restored.' };
-        },
-      });
-      const res = await undo.undoLast();
-      return {
-        passed: res.ok && restored,
-        steps: 1,
-        note: 'In-memory rollback executed',
-      };
-    }),
-  );
-
-  results.push(
-    await runCase('10. Unexpected dialog + consequential safety', async () => {
+    await runCase('7. Unexpected dialog + consequential safety', async () => {
       const after = { ...sampleWindow, title: 'Confirm Delete Dialog' };
       const ver = verifyActionOutcome(sampleWindow, after);
       const corr = planSafeCorrection({ actionLabel: 'Delete All', attempt: 0, hasAlternative: true });
@@ -217,7 +157,7 @@ async function main() {
   );
 
   results.push(
-    await runCase('11. Sensitive window suspension', async () => {
+    await runCase('8. Sensitive window suspension', async () => {
       const aw = new ScreenAwarenessService({
         inspectWindow: async () => ({
           ok: true,
@@ -240,14 +180,12 @@ async function main() {
   );
 
   results.push(
-    await runCase('12. Ollama offline handling', async () => {
+    await runCase('9. Ollama offline handling', async () => {
       const status = await ollamaStatus('http://127.0.0.1:9', 'qwen3:14b');
-      const ocrFallback = shouldUseOcrFallback(1, 'Canvas', 'paint');
-      const strat = selectExecutionStrategy({ isVisualOrCanvasQuestion: true });
       return {
-        passed: !status.reachable && ocrFallback && strat.layer === 'ocr_vlm',
+        passed: !status.reachable,
         steps: 1,
-        note: 'Graceful offline detection + non-LLM OCR fallback ready',
+        note: 'Graceful offline detection',
       };
     }),
   );
