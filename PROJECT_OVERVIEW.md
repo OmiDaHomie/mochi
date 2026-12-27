@@ -32,6 +32,7 @@
 
 ### Home-PC Agent Server (`server/src/`)
 - `server/src/toolGate.ts`, `contentTrust.ts` — The one gate every model-requested action passes, and the rules for when content the user didn't write forces an approval.
+- `server/src/loyal.ts`, `scripts/loyal.mjs` — Optional Loyal 6GB model: starts and stops its llama.cpp engine, and the installer. Used when `MODEL=loyal-6gb`.
 - `server/src/phoneAccess.ts` — Optional second listener (port + 1) for phones on the home network, with its own revocable token. UI: `src/components/PhoneSection.tsx`.
 - `server/src/updater.ts`, `scripts/update.mjs` — `/update/*` routes, and the script that updates a closed Mochi and starts it again.
 - `server/src/voiceWorker.ts` — Whisper worker process, split out of `server.ts`.

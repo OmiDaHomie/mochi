@@ -21,7 +21,7 @@ export interface ChatRequest {
   signal?: AbortSignal;
 }
 
-const CHAT_TIMEOUT_MS = 90_000;
+const CHAT_TIMEOUT_MS = Number(process.env.MOCHI_CHAT_TIMEOUT_MS) || 90_000;
 const chatSignal = (signal?: AbortSignal) =>
   signal ? AbortSignal.any([signal, AbortSignal.timeout(CHAT_TIMEOUT_MS)]) : AbortSignal.timeout(CHAT_TIMEOUT_MS);
 
@@ -31,15 +31,26 @@ export function isOpenAiCompatUrl(url: string): boolean {
   return /\/v1\/?$/i.test(url.trim());
 }
 
-function toOpenAiMessages(messages: StoredMessage[]): Array<Record<string, unknown>> {
+export interface ModelStatus {
+  reachable: boolean;
+  modelInstalled: boolean;
+  error?: string;
+}
+
+export function toOpenAiMessages(messages: StoredMessage[]): Array<Record<string, unknown>> {
+  // Stored messages have no call ids, so number the calls and hand the ids to the tool results in order.
+  let calls = 0;
+  let unanswered: string[] = [];
   return messages.map((m) => {
     const out: Record<string, unknown> = {
       role: m.role,
       content: m.content ?? '',
     };
     if (m.tool_calls?.length) {
+      const ids = m.tool_calls.map(() => `call_${calls++}`);
+      unanswered = [...ids];
       out.tool_calls = m.tool_calls.map((tc, idx) => ({
-        id: (tc as { id?: string }).id ?? `call_${idx}`,
+        id: ids[idx],
         type: 'function',
         function: {
           name: tc.function.name,
@@ -50,6 +61,7 @@ function toOpenAiMessages(messages: StoredMessage[]): Array<Record<string, unkno
         },
       }));
     }
+    if (m.role === 'tool') out.tool_call_id = unanswered.shift() ?? `call_${calls++}`;
     return out;
   });
 }
@@ -67,13 +79,22 @@ function parseToolArgs(raw: unknown): Record<string, unknown> {
   return {};
 }
 
-async function openAiChat(
+export interface OpenAiOptions {
+  /** Name used in error messages. */
+  label: string;
+  apiKey?: string;
+  /** Replaces the default sampling settings. */
+  params?: Record<string, unknown>;
+}
+
+export async function openAiChat(
   baseUrl: string,
   model: string,
   messages: StoredMessage[],
   activeTools: typeof OLLAMA_TOOLS | undefined,
   onToken?: (delta: string) => void,
   signal?: AbortSignal,
+  { label, apiKey, params }: OpenAiOptions = { label: 'The model server' },
 ): Promise<StoredMessage> {
   const base = baseUrl.replace(/\/+$/, '');
   const useStream = Boolean(onToken);
@@ -81,25 +102,24 @@ async function openAiChat(
   try {
     res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
       signal: chatSignal(signal),
       body: JSON.stringify({
         model,
         messages: toOpenAiMessages(messages),
         stream: useStream,
         max_tokens: 1024,
-        temperature: 0.45,
-        reasoning_effort: 'none',
+        ...(params ?? { temperature: 0.45, reasoning_effort: 'none' }),
         ...(activeTools && activeTools.length > 0 ? { tools: activeTools } : {}),
       }),
     });
   } catch (err) {
     if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-      throw new Error('Magnitude timed out after 90s.');
+      throw new Error(`${label} timed out after ${CHAT_TIMEOUT_MS / 1000}s.`);
     }
     throw err;
   }
-  if (!res.ok) throw new Error(`Magnitude ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) throw new Error(`${label} ${res.status}: ${(await res.text()).slice(0, 300)}`);
 
   if (!useStream || !res.body) {
     const data = (await res.json()) as {
@@ -111,7 +131,7 @@ async function openAiChat(
       }>;
     };
     const msg = data.choices?.[0]?.message;
-    if (!msg) throw new Error('Magnitude returned no message');
+    if (!msg) throw new Error(`${label} returned no message`);
     const toolCalls = msg.tool_calls?.length
       ? msg.tool_calls.map((tc) => ({
           function: {
@@ -196,17 +216,20 @@ async function openAiChat(
   return { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) };
 }
 
+/** The tools worth offering: Google ones only once an account is connected. */
+export function selectTools(tools: boolean): typeof OLLAMA_TOOLS | undefined {
+  if (!tools) return undefined;
+  const calOk = isCalendarConfigured();
+  const gmailOk = isGmailConfigured();
+  return OLLAMA_TOOLS.filter(
+    (t) =>
+      (calOk || !CALENDAR_TOOL_NAMES.has(t.function.name)) && (gmailOk || !GMAIL_TOOL_NAMES.has(t.function.name)),
+  );
+}
+
 export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
   return async ({ messages, tools, onToken, signal }) => {
-    const calOk = isCalendarConfigured();
-    const gmailOk = isGmailConfigured();
-    const activeTools = tools
-      ? OLLAMA_TOOLS.filter(
-          (t) =>
-            (calOk || !CALENDAR_TOOL_NAMES.has(t.function.name)) &&
-            (gmailOk || !GMAIL_TOOL_NAMES.has(t.function.name)),
-        )
-      : undefined;
+    const activeTools = selectTools(tools);
 
     if (isOpenAiCompatUrl(ollamaUrl)) {
       return openAiChat(ollamaUrl, model, messages, activeTools, onToken, signal);
@@ -231,7 +254,7 @@ export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
       });
     } catch (err) {
       if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-        throw new Error('Ollama timed out after 90s.');
+        throw new Error(`Ollama timed out after ${CHAT_TIMEOUT_MS / 1000}s.`);
       }
       throw err;
     }
@@ -286,7 +309,7 @@ export function ollamaChat(ollamaUrl: string, model: string): ChatFn {
 export async function ollamaStatus(
   ollamaUrl: string,
   model: string,
-): Promise<{ reachable: boolean; modelInstalled: boolean; error?: string }> {
+): Promise<ModelStatus> {
   if (isOpenAiCompatUrl(ollamaUrl)) {
     try {
       const base = ollamaUrl.replace(/\/+$/, '');

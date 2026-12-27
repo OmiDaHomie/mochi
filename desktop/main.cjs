@@ -126,7 +126,8 @@ const DEFAULT_MODEL = 'qwen3:14b';
 
 async function ensureServerRunning() {
   const backendUrl = process.env.OLLAMA_URL || DEFAULT_OLLAMA_URL;
-  if (!/\/v1\/?$/i.test(backendUrl.trim())) {
+  // Mochi runs Loyal 6GB itself, so Ollama isn't needed for it
+  if (process.env.MODEL !== 'loyal-6gb' && !/\/v1\/?$/i.test(backendUrl.trim())) {
     await ensureOllamaRunning();
   }
   if (await isServerHealthy()) return;

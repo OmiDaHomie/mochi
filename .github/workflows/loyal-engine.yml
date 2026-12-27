@@ -1,0 +1,129 @@
+# Builds the patched llama.cpp that Loyal 6GB needs (Windows x64, Vulkan and CPU), checks it with the real model
+# through Mochi's own code, then publishes it as a release for `npm run loyal` to download.
+name: Loyal engine
+
+# Takes about an hour, so start it by hand when the engine has to change.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LLAMA_COMMIT: 1f1e6cb26a478c772d8d1c1d456f62ecd1a3be6c
+  MODEL_REV: 5a1e0aadca6e25468146e0ef18e1f191102de693
+  PATCH_SHA256: ca5c760cb0879a83279f9d0675892b1b8b9e0f7b62a736bb960a87f8784c39b6
+  VULKAN_VERSION: 1.4.357.0
+  RELEASE_TAG: loyal-engine-1
+
+jobs:
+  build:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - name: Get llama.cpp and the model maker's patch
+        shell: bash
+        run: |
+          git init -q llama.cpp && cd llama.cpp
+          git config core.autocrlf false
+          git fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$LLAMA_COMMIT"
+          git checkout -q FETCH_HEAD
+          curl -fsSL --retry 3 -o ../loyal.patch "https://huggingface.co/LoyalAI/loyal-6gb/resolve/$MODEL_REV/runtime/llama-cpp-explicit-post.patch"
+          echo "$PATCH_SHA256 *../loyal.patch" | sha256sum -c -
+          git apply ../loyal.patch
+
+      - name: Install build tools
+        run: |
+          choco install ninja --no-progress -y
+          choco install llvm --version=22.1.8 --no-progress -y
+          echo "C:\Program Files\LLVM\bin" >> $env:GITHUB_PATH
+          curl.exe -fsS -o $env:RUNNER_TEMP/VulkanSDK.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK.exe" --accept-licenses --default-answer --confirm-command install | Out-Default
+          echo "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}" >> $env:GITHUB_ENV
+          echo "C:\VulkanSDK\${env:VULKAN_VERSION}\bin" >> $env:GITHUB_PATH
+
+      - name: Build
+        shell: cmd
+        working-directory: llama.cpp
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cmake -S . -B build -G "Ninja Multi-Config" ^
+            -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake ^
+            -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF ^
+            -DGGML_VULKAN=ON -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF ^
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF || exit /b 1
+          cmake --build build --config Release --target llama-server || exit /b 1
+          cmake --build build --config Release --target ggml-vulkan || exit /b 1
+
+      - name: Pack
+        shell: bash
+        run: |
+          mkdir engine
+          cp llama.cpp/build/bin/Release/{llama-server.exe,*.dll} engine/
+          cp llama.cpp/LICENSE engine/LICENSE-llama.cpp.txt
+          # So it also starts on PCs without the Visual C++ redistributable
+          CRT=$(ls -d "/c/Program Files/Microsoft Visual Studio/18/Enterprise/VC/Redist/MSVC/"*/x64/Microsoft.VC*.CRT | tail -1)
+          cp "$CRT"/{msvcp140,vcruntime140,vcruntime140_1}.dll engine/
+          printf 'llama.cpp %s\nPatch: LoyalAI/loyal-6gb@%s runtime/llama-cpp-explicit-post.patch\nBuilt by %s/%s/actions/runs/%s\n' \
+            "$LLAMA_COMMIT" "$MODEL_REV" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" > engine/BUILD.txt
+          ls -la engine; test -f engine/ggml-vulkan.dll
+          cd engine && 7z a -bd ../loyal-engine-win-x64.zip . > /dev/null && cd .. && sha256sum loyal-engine-win-x64.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: loyal-engine
+          path: loyal-engine-win-x64.zip
+
+  check:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+        working-directory: server
+      - uses: actions/download-artifact@v8
+        with:
+          name: loyal-engine
+      - name: Keep the model between runs
+        uses: actions/cache@v5
+        with:
+          path: server/models/loyal/loyal-6gb.gguf
+          key: loyal-6gb-${{ env.MODEL_REV }}
+      - name: Install as a user would, with the engine from this run
+        run: node scripts/loyal.mjs --engine loyal-engine-win-x64.zip
+      - name: Talk to the real model through Mochi (CPU only, so slow)
+        working-directory: server
+        env:
+          MOCHI_CHAT_TIMEOUT_MS: '5400000'
+        run: npx tsx scripts/loyal-check.ts
+      - name: Engine log
+        if: always()
+        run: tail -c 6000 server/logs/loyal-engine.log || true
+
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: loyal-engine
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum loyal-engine-win-x64.zip
+          # A published engine never changes: scripts/loyal.mjs pins its checksum. Raise RELEASE_TAG for a new one.
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then echo "$RELEASE_TAG already exists"; exit 0; fi
+          gh release create "$RELEASE_TAG" loyal-engine-win-x64.zip --target "$GITHUB_SHA" --latest=false \
+            --title "Engine for Loyal 6GB (Windows)" \
+            --notes "Patched llama.cpp server (MIT) that \`npm run loyal\` installs. Not a version of Mochi. The model is downloaded separately from Hugging Face."

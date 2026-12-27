@@ -3,7 +3,7 @@ import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
 const node = Object.fromEntries(
-  ['process', 'console', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'require', 'module', '__dirname', 'Buffer', 'URL', 'URLSearchParams', 'fetch'].map(
+  ['process', 'console', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'require', 'module', '__dirname', 'Buffer', 'URL', 'URLSearchParams', 'fetch', 'AbortSignal'].map(
     (name) => [name, 'readonly'],
   ),
 );
