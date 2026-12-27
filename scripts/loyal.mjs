@@ -66,7 +66,7 @@ const CONNECTIONS = 8;
  * Downloads a big file in pieces over several connections, because Hugging Face limits the speed of each one.
  * Finished pieces are listed next to the file, so an interrupted download continues where it stopped.
  */
-export async function downloadLarge(url, file, expected, size) {
+export async function downloadLarge(url, file, expected, size, retryMs = 1000) {
   const part = `${file}.part`;
   const listFile = `${part}.json`;
   const count = Math.ceil(size / CHUNK);
@@ -94,7 +94,7 @@ export async function downloadLarge(url, file, expected, size) {
         return;
       } catch (e) {
         if (attempt === 6) throw new Error(`The download stopped (${e.message}). Run this again to continue.`, { cause: e });
-        await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+        await new Promise((r) => setTimeout(r, retryMs * 2 ** attempt));
       }
     }
   };

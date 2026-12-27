@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -130,17 +130,11 @@ it('downloads in pieces and continues after a stop', { timeout: 30_000 }, async 
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
   const file = join(dir, 'model.gguf');
   const hash = createHash('sha256').update(data).digest('hex');
-  const realTimeout = globalThis.setTimeout;
-  vi.stubGlobal('setTimeout', (fn: () => void, ms?: number) => realTimeout(fn, Math.min(ms ?? 0, 5)));
-  try {
-    await expect(downloadLarge(url, file, hash, data.length)).rejects.toThrow('Run this again');
-    expect(served).toEqual([0]);
-    mode = 'ok';
-    await downloadLarge(url, file, hash, data.length);
-    expect(served.filter((s) => s === 0)).toHaveLength(1); // the finished piece was not fetched again
-    expect(readFileSync(file).equals(data)).toBe(true);
-    await expect(downloadLarge(url, join(dir, 'other'), 'wrong', data.length)).rejects.toThrow('damaged');
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  await expect(downloadLarge(url, file, hash, data.length, 1)).rejects.toThrow('Run this again');
+  expect(served).toEqual([0]);
+  mode = 'ok';
+  await downloadLarge(url, file, hash, data.length, 1);
+  expect(served.filter((s) => s === 0)).toHaveLength(1); // the finished piece was not fetched again
+  expect(readFileSync(file).equals(data)).toBe(true);
+  await expect(downloadLarge(url, join(dir, 'other'), 'wrong', data.length, 1)).rejects.toThrow('damaged');
 });
