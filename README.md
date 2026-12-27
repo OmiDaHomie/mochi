@@ -83,6 +83,21 @@ Or launch via PowerShell + Edge/Chrome app window:
 .\start-mochi.ps1
 ```
 
+## Optional model: Loyal 6GB
+
+[Loyal 6GB](https://huggingface.co/LoyalAI/loyal-6gb) (Apache 2.0) is a 27B model compressed to 6.2 GB. Ollama can't load it yet, so Mochi runs it in its own copy of llama.cpp, using Vulkan on AMD, NVIDIA or Intel graphics. 64-bit Windows only.
+
+Quit Mochi, then:
+
+```powershell
+npm.cmd run loyal            # download, check and switch to it
+npm.cmd run loyal -- --off   # switch back to the model you used before
+```
+
+Mochi loads it with your first message and frees the graphics memory after 5 minutes without one. Set `LOYAL_IDLE_SECONDS` in `server/.env` to change that. If it doesn't start, look at `server/logs/loyal-engine.log`. To remove it, switch back and delete `server/models/loyal`.
+
+The engine is built from source by `.github/workflows/loyal-engine.yml` and tested there with the real model on a processor. Graphics cards are not covered by that test.
+
 ## On your phone
 
 Your phone uses the same Mochi that runs on your PC, so the PC has to be on. Nothing is installed from an app store.
@@ -130,7 +145,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **195** (`24` PWA + `154` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **202** (`24` PWA + `161` server + `17` voice), plus **12** `live-eval` scenarios. CI also runs the server tests on Windows and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 

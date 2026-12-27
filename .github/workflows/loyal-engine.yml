@@ -93,6 +93,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: loyal-engine
+      - name: Keep the model between runs
+        uses: actions/cache@v5
+        with:
+          path: server/models/loyal/loyal-6gb.gguf
+          key: loyal-6gb-${{ env.MODEL_REV }}
       - name: Install as a user would, with the engine from this run
         run: node scripts/loyal.mjs --engine loyal-engine-win-x64.zip
       - name: Talk to the real model through Mochi (CPU only, so slow)

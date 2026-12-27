@@ -10,7 +10,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { statfs } from 'node:fs/promises';
+import { open, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -41,33 +41,86 @@ async function sha256(file) {
   return hash.digest('hex');
 }
 
-/** Downloads to `<file>.part`, continuing an interrupted one, and only keeps a file whose checksum matches. */
-async function download(url, file, expected) {
-  const part = `${file}.part`;
-  const have = existsSync(part) ? statSync(part).size : 0;
-  const res = await fetch(url, have ? { headers: { Range: `bytes=${have}-` } } : {});
-  if (res.status !== 416) {
-    if (!res.ok || !res.body) throw new Error(`Download failed (HTTP ${res.status}): ${url}`);
-    const resumed = res.status === 206;
-    let done = resumed ? have : 0;
-    const total = done + Number(res.headers.get('content-length') ?? 0);
-    let shown = -1;
-    const progress = async function* (chunks) {
-      for await (const chunk of chunks) {
-        done += chunk.length;
-        const pct = total ? Math.floor((done / total) * 100) : 0;
-        if (pct !== shown && pct % 5 === 0) console.log(`  ${(shown = pct)}%  ${gb(done)} of ${gb(total)} GB`);
-        yield chunk;
-      }
-    };
-    await pipeline(Readable.fromWeb(res.body), progress, createWriteStream(part, { flags: resumed ? 'a' : 'w' }));
-  }
+async function keepIfIntact(part, file, expected) {
   console.log('  Checking the file...');
   if ((await sha256(part)) !== expected) {
     rmSync(part, { force: true });
+    rmSync(`${part}.json`, { force: true });
     throw new Error('The downloaded file is damaged, so it was deleted. Run this again.');
   }
+  rmSync(`${part}.json`, { force: true });
   renameSync(part, file);
+}
+
+async function download(url, file, expected) {
+  const res = await fetch(url);
+  if (!res.ok || !res.body) throw new Error(`Download failed (HTTP ${res.status}): ${url}`);
+  await pipeline(Readable.fromWeb(res.body), createWriteStream(`${file}.part`));
+  await keepIfIntact(`${file}.part`, file, expected);
+}
+
+const CHUNK = 32 * 1024 * 1024;
+const CONNECTIONS = 8;
+
+/**
+ * Downloads a big file in pieces over several connections, because Hugging Face limits the speed of each one.
+ * Finished pieces are listed next to the file, so an interrupted download continues where it stopped.
+ */
+export async function downloadLarge(url, file, expected, size) {
+  const part = `${file}.part`;
+  const listFile = `${part}.json`;
+  const count = Math.ceil(size / CHUNK);
+  let done = new Set();
+  if (existsSync(part) && existsSync(listFile)) {
+    try {
+      done = new Set(JSON.parse(readFileSync(listFile, 'utf8')));
+    } catch {
+      // Unreadable list: start again
+    }
+  }
+  const todo = [...Array(count).keys()].filter((i) => !done.has(i));
+  const out = await open(part, done.size ? 'r+' : 'w');
+  let shown = -1;
+  const fetchPiece = async (i) => {
+    const start = i * CHUNK;
+    const end = Math.min(start + CHUNK, size) - 1;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const res = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.timeout(300_000) });
+        if (res.status !== 206) throw new Error(`HTTP ${res.status}`);
+        const data = Buffer.from(await res.arrayBuffer());
+        if (data.length !== end - start + 1) throw new Error('incomplete piece');
+        await out.write(data, 0, data.length, start);
+        return;
+      } catch (e) {
+        if (attempt === 6) throw new Error(`The download stopped (${e.message}). Run this again to continue.`, { cause: e });
+        await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+      }
+    }
+  };
+  let failure = null;
+  const worker = async () => {
+    while (todo.length && !failure) {
+      const i = todo.shift();
+      try {
+        await fetchPiece(i);
+      } catch (e) {
+        failure ??= e;
+        return;
+      }
+      done.add(i);
+      writeFileSync(listFile, JSON.stringify([...done]));
+      const pct = Math.floor((done.size / count) * 100);
+      if (pct >= shown + 5) console.log(`  ${(shown = pct)}% of ${gb(size)} GB`);
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: CONNECTIONS }, worker));
+  } finally {
+    await out.close();
+  }
+  if (failure) throw failure;
+  await keepIfIntact(part, file, expected);
 }
 
 /** Changes MODEL in server/.env and remembers the previous one in a comment. */
@@ -97,8 +150,7 @@ async function install() {
   const modelFile = path.join(DIR, 'loyal-6gb.gguf');
   if (!existsSync(modelFile)) {
     const { bavail, bsize } = await statfs(DIR);
-    const part = `${modelFile}.part`;
-    const need = MODEL.size - (existsSync(part) ? statSync(part).size : 0) + 1e9;
+    const need = MODEL.size - (statSync(`${modelFile}.part`, { throwIfNoEntry: false })?.size ?? 0) + 1e9;
     if (bavail * bsize < need) throw new Error(`Not enough disk space: ${gb(need)} GB needed, ${gb(bavail * bsize)} GB free.`);
   }
 
@@ -120,16 +172,18 @@ async function install() {
   }
   if (!existsSync(modelFile)) {
     console.log(`Downloading Loyal 6GB (${gb(MODEL.size)} GB). If it stops, run this again to continue.`);
-    await download(MODEL.url, modelFile, MODEL.sha256);
+    await downloadLarge(MODEL.url, modelFile, MODEL.sha256, MODEL.size);
   }
   setModel(MODEL_ID);
   console.log('\nLoyal 6GB is ready. Start Mochi to use it. To switch back: npm run loyal -- --off');
 }
 
-try {
-  if (args.includes('--off')) console.log(`Mochi will use ${setModel(null)} next time it starts.`);
-  else await install();
-} catch (e) {
-  console.error(e.message);
-  process.exitCode = 1;
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    if (args.includes('--off')) console.log(`Mochi will use ${setModel(null)} next time it starts.`);
+    else await install();
+  } catch (e) {
+    console.error(e.message);
+    process.exitCode = 1;
+  }
 }

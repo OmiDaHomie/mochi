@@ -1,8 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+// @ts-expect-error plain JavaScript, run by npm without a build step
+import { downloadLarge } from '../../scripts/loyal.mjs';
 import { createLoyal } from '../src/loyal.ts';
 import { toOpenAiMessages } from '../src/ollama.ts';
 
@@ -107,4 +112,35 @@ it('npm run loyal -- --off restores the previous model and leaves other settings
   expect(readFileSync(envFile, 'utf8')).toBe('MODEL=gemma4:12b\nPORT=9000\n');
   off();
   expect(readFileSync(envFile, 'utf8')).toBe('MODEL=gemma4:12b\nPORT=9000\n');
+});
+
+it('downloads in pieces and continues after a stop', { timeout: 30_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mochi-loyal-dl-'));
+  const data = Buffer.alloc(100 * 1024 * 1024 + 7, 'mochi'); // four pieces, the last one short
+  let mode: 'down' | 'ok' = 'down';
+  const served: number[] = [];
+  const server = createServer((req, res) => {
+    const [start, end] = /bytes=(\d+)-(\d+)/.exec(req.headers.range ?? '')!.slice(1).map(Number);
+    if (mode === 'down' && start > 0) return void res.writeHead(404).end();
+    served.push(start);
+    res.writeHead(206).end(data.subarray(start, end + 1));
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => void server.close());
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+  const file = join(dir, 'model.gguf');
+  const hash = createHash('sha256').update(data).digest('hex');
+  const realTimeout = globalThis.setTimeout;
+  vi.stubGlobal('setTimeout', (fn: () => void, ms?: number) => realTimeout(fn, Math.min(ms ?? 0, 5)));
+  try {
+    await expect(downloadLarge(url, file, hash, data.length)).rejects.toThrow('Run this again');
+    expect(served).toEqual([0]);
+    mode = 'ok';
+    await downloadLarge(url, file, hash, data.length);
+    expect(served.filter((s) => s === 0)).toHaveLength(1); // the finished piece was not fetched again
+    expect(readFileSync(file).equals(data)).toBe(true);
+    await expect(downloadLarge(url, join(dir, 'other'), 'wrong', data.length)).rejects.toThrow('damaged');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
