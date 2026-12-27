@@ -2,10 +2,9 @@
 # through Mochi's own code, then publishes it as a release for `npm run loyal` to download.
 name: Loyal engine
 
+# Takes about an hour, so start it by hand when the engine has to change.
 on:
   workflow_dispatch:
-  push:
-    paths: ['.github/workflows/loyal-engine.yml']
 
 permissions:
   contents: read

@@ -24,7 +24,7 @@ const DEFAULT_MODEL = 'qwen3:14b';
 
 const ENGINE = {
   url: 'https://github.com/OmiDaHomie/mochi/releases/download/loyal-engine-1/loyal-engine-win-x64.zip',
-  sha256: '',
+  sha256: '0561802d3277043f88c297f6ca780f7b33255b2f900ca3912a68ead674c290b8',
 };
 const MODEL = {
   url: 'https://huggingface.co/LoyalAI/loyal-6gb/resolve/5a1e0aadca6e25468146e0ef18e1f191102de693/loyal-6gb.gguf',
@@ -144,7 +144,6 @@ async function install() {
   const engineZip = args[args.indexOf('--engine') + 1];
   const local = args.includes('--engine') ? path.resolve(engineZip) : null;
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('The engine for this model is only built for 64-bit Windows.');
-  if (!local && !ENGINE.sha256) throw new Error('The Windows engine for Loyal 6GB has not been published yet, so nothing was downloaded.');
   mkdirSync(DIR, { recursive: true });
 
   const modelFile = path.join(DIR, 'loyal-6gb.gguf');
