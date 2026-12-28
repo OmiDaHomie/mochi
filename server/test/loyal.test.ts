@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 // @ts-expect-error plain JavaScript, run by npm without a build step
 import { downloadLarge } from '../../scripts/loyal.mjs';
-import { createLoyal } from '../src/loyal.ts';
+import { createLoyal, type LoyalOptions } from '../src/loyal.ts';
+import { openDb } from '../src/db.ts';
 import { toOpenAiMessages } from '../src/ollama.ts';
+import { createApp } from '../src/server.ts';
 
 /** Stands in for llama-server: same flags, same endpoints. */
 const FAKE_ENGINE = `
@@ -22,6 +24,15 @@ http.createServer(async (req, res) => {
   if (req.headers.authorization !== 'Bearer ' + process.env.LLAMA_API_KEY) return res.writeHead(401).end('no key');
   let raw = ''; for await (const c of req) raw += c;
   const body = JSON.parse(raw);
+  const log = (what) => fs.appendFileSync(arg('--log-file'), what + '\\n');
+  const slotFile = () => arg('--slot-save-path') + '/' + body.filename;
+  if (req.url === '/apply-template') return res.end(JSON.stringify({ prompt: '<tools><sys>' + body.messages[0].content + '<user>' }));
+  if (req.url === '/completion') { log('read ' + body.prompt); return res.end('{}'); }
+  if (req.url.endsWith('action=save')) { log('saved'); fs.writeFileSync(slotFile(), 'state'); return res.end('{}'); }
+  if (req.url.endsWith('action=restore')) {
+    if (fs.readFileSync(slotFile(), 'utf8') !== 'state') return res.writeHead(400).end('bad file');
+    log('restored'); return res.end('{}');
+  }
   if (body.messages.at(-1).content === 'crash') process.exit(3);
   const message = body.tools
     ? { content: '', tool_calls: [{ function: { name: 'remember', arguments: '{"key":"diet"}' } }] }
@@ -35,16 +46,17 @@ afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
 });
 
-function setup(engineSource = FAKE_ENGINE) {
+function setup(engineSource = FAKE_ENGINE, opts: Partial<LoyalOptions> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mochi-loyal-'));
   const script = join(dir, 'engine.cjs');
   const model = join(dir, 'model.gguf');
   const logFile = join(dir, 'engine.log');
   writeFileSync(script, engineSource);
   writeFileSync(model, '');
-  const loyal = createLoyal({ engine: process.execPath, prefixArgs: [script], model, logFile });
+  const loyal = createLoyal({ engine: process.execPath, prefixArgs: [script], model, logFile, warmDir: join(dir, 'warm'), ...opts });
   cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }), loyal.stop);
-  return { loyal, starts: () => readFileSync(logFile, 'utf8').split('start').length - 1 };
+  const log = () => readFileSync(logFile, 'utf8').trim().split('\n');
+  return { loyal, dir, log, starts: () => log().filter((l) => l === 'start').length };
 }
 const say = (content: string, tools = false) => ({ messages: [{ role: 'user' as const, content }], tools });
 
@@ -66,6 +78,49 @@ describe('Loyal 6GB engine', () => {
     expect((await fetch(`${baseUrl}/chat/completions`, { method: 'POST', body: '{}' })).status).toBe(401);
   });
 
+  it('reads the rules once, then restores them from disk', async () => {
+    const { loyal, log, dir } = setup(FAKE_ENGINE, { rules: 'Be kind and brief.' });
+    const warmDir = join(dir, 'warm');
+    mkdirSync(warmDir);
+    writeFileSync(join(warmDir, 'warm-0000000000000000.bin'), 'outdated');
+    writeFileSync(join(warmDir, 'notes.txt'), 'not ours');
+
+    await loyal.warm();
+    // Stops before the last word, whose token could change with what follows.
+    expect(log()).toEqual(['start', 'read <tools><sys>Be kind and', 'saved']);
+    const files = readdirSync(warmDir);
+    expect(files).toHaveLength(2);
+    expect(files).toContain('notes.txt');
+    loyal.stop();
+    expect((await loyal.chat(say('hi'))).content).toBe('hi');
+    expect(log().slice(3)).toEqual(['start', 'restored']);
+
+    // A damaged file is read again and replaced.
+    loyal.stop();
+    writeFileSync(join(warmDir, files.find((f) => f.startsWith('warm-'))!), 'damaged');
+    expect((await loyal.chat(say('hi'))).content).toBe('hi');
+    expect(log().slice(5)).toEqual(['start', 'read <tools><sys>Be kind and', 'saved']);
+  });
+
+  it('still answers when the state cannot be saved', async () => {
+    const { loyal } = setup(FAKE_ENGINE.replace("'/apply-template'", "'/gone'"), { rules: 'Be kind.' });
+    expect((await loyal.chat(say('hi'))).content).toBe('hi');
+  });
+
+  it('stops when idle, says when it has to wake up, and reports the loading time', async () => {
+    const { loyal, starts } = setup(FAKE_ENGINE, { idleSeconds: 0.3 });
+    let waking = 0;
+    let loadMs = 0;
+    const ask = () => loyal.chat({ ...say('hi'), onWaking: () => waking++, onStats: (s) => (loadMs += s.loadMs ?? 0) });
+    await loyal.warm();
+    await ask();
+    expect(waking).toBe(0);
+    await new Promise((r) => setTimeout(r, 700));
+    await ask();
+    expect([waking, starts()]).toEqual([1, 2]);
+    expect(loadMs).toBeGreaterThan(0);
+  });
+
   it('starts again after a crash', async () => {
     const { loyal, starts } = setup();
     await expect(loyal.chat(say('crash'))).rejects.toThrow();
@@ -79,6 +134,24 @@ describe('Loyal 6GB engine', () => {
     expect(await missing.status()).toMatchObject({ reachable: false, error: expect.stringContaining('npm.cmd run loyal') });
     await expect(missing.chat(say('hi'))).rejects.toThrow('not installed');
   });
+});
+
+it('is listed with its size, in the same shape as the Ollama models', async () => {
+  const app = createApp(
+    { db: openDb(':memory:'), chat: async () => ({ role: 'assistant', content: '' }) },
+    {
+      deviceToken: 'test-token',
+      corsOrigin: '*',
+      ollamaUrl: 'http://127.0.0.1:9',
+      model: 'qwen3:8b',
+      loyalStatus: async () => ({ reachable: true, modelInstalled: true }),
+    },
+  );
+  await new Promise<void>((r) => app.listen(0, '127.0.0.1', r));
+  cleanups.push(() => void app.close());
+  const url = `http://127.0.0.1:${(app.address() as AddressInfo).port}/models`;
+  const { models } = await (await fetch(url, { headers: { Authorization: 'Bearer test-token' } })).json();
+  expect(models).toEqual([{ name: 'loyal-6gb', sizeBytes: expect.any(Number) }]);
 });
 
 it('links tool results to the calls they answer', () => {

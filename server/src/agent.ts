@@ -1,6 +1,6 @@
 import { parseMuseReply, type ApprovalCard, type Card, type MuseReply } from '../../src/lib/cardProtocol.ts';
 import { addMessage, ensureThread, getMemory, getMessages, type Db, type StoredMessage, type ToolCall } from './db.ts';
-import type { ChatFn } from './ollama.ts';
+import type { ChatFn, ChatStats } from './ollama.ts';
 import { contextTrust, isOutgoingTool, needsTrustApproval } from './contentTrust.ts';
 import { runGatedTool } from './toolGate.ts';
 import { findTool, normalizeEmittedCard } from './tools.ts';
@@ -17,10 +17,21 @@ import { createPlatformAdapter, currentAdapter } from './pc/windows.ts';
 
 const STAYS_HOME = 'Nothing leaves home — it stays just between us.';
 export const MAX_TOOL_STEPS = 6;
-/** How much of a thread the model sees. Trust decisions use the same window. */
 const HISTORY_WINDOW = 30;
+const WINDOW_STEP = 10;
+
+/**
+ * How much of a thread the model sees: the last 21 to 30 messages. Trust decisions use the same window.
+ * It moves 10 messages at a time, because each move makes the model read the whole window again.
+ */
+export function visibleWindow<T>(messages: T[]): T[] {
+  const over = messages.length - HISTORY_WINDOW;
+  return over <= 0 ? messages : messages.slice(Math.ceil(over / WINDOW_STEP) * WINDOW_STEP);
+}
 
 export type AgentEvent =
+  /** The model has to load first, or has finished loading. */
+  | { event: 'status'; data: { state: 'waking' | 'thinking' } }
   | { event: 'say'; data: { text: string } }
   | { event: 'card'; data: Card }
   | { event: 'chips'; data: { chips: string[] } }
@@ -34,6 +45,18 @@ export interface AgentDeps {
   pcAdapter?: PlatformAdapter;
   safetyConfig?: SafetyConfig;
   auditLogPath?: string;
+  onReply?: (timing: ReplyTiming) => void;
+}
+
+/** How long a reply took. Holds no message text. */
+export interface ReplyTiming {
+  /** Null when nothing was said. */
+  firstWordMs: number | null;
+  totalMs: number;
+  loadMs: number;
+  modelCalls: number;
+  tokensRead: number;
+  tokensReused: number;
 }
 
 /** Stores a question for the person, together with its card, so it comes back when the chat is reopened. */
@@ -88,7 +111,8 @@ export type AgentResult =
   | { status: 'paused'; threadId: string; approvalId: string };
 
 
-const MOCHI_V3_SYSTEM_PROMPT = `/no_think
+/** Never changes while Mochi runs, so the model can keep it read between messages and restarts. */
+export const MOCHI_V3_SYSTEM_PROMPT = `/no_think
 You are Mochi, a small toasted-rice-spirit with cat ears living on the user's Home PC.
 You are warm, direct, and a little dry. You keep everything home.
 
@@ -106,6 +130,7 @@ STRICT RULES
 - NEVER use emoji. Zero emoji ever.
 - Default 1-3 short sentences. No preamble. No tech jargon (never mention model names, IPs, ports, or code).
 - Never claim human feelings.
+- The [Now: ...] line and any screen details in the newest message come from Mochi, not the user. Use them when they help; don't mention them otherwise.
 - For itineraries, checklists, schedules, or place lists, call emit_card and add one brief sentence.
 
 EXAMPLES OF YOUR VOICE
@@ -120,22 +145,23 @@ MEMORY & ACTIONS
 - "Remember X" / "forget X" / "what do you remember?" use remember, forget_memory, read_notebook. Never store passwords or secrets.
 - Before anything that sends, pays, books, or changes something real, call request_approval and wait.`;
 
+/** Rules and memory. Anything that changes from message to message goes in liveContext or the clock line instead. */
 export function systemPrompt(db: Db, memoryDir?: string): string {
   const mem = getMemory(db);
   const files = loadMemoryFiles(memoryDir);
   const notebookBlock = buildMemoryBlock(loadNotebook());
-  const parts = [MOCHI_V3_SYSTEM_PROMPT, `Current local date/time: ${new Date().toString()}`];
+  const parts = [MOCHI_V3_SYSTEM_PROMPT];
   if (notebookBlock) parts.push(notebookBlock);
   if (mem.length > 0) parts.push(`User memory:\n${mem.map((m) => `- ${m}`).join('\n')}`);
   if (files) parts.push(`Workspace memory:\n${files}`);
-  const live = getLiveRuntime();
-  if (getLiveMode()) {
-    const wm = live.memory.formatForPrompt();
-    if (wm) parts.push(wm);
-    const screenSummary = live.awareness.formatSummary();
-    if (screenSummary) parts.push(screenSummary);
-  }
   return parts.join('\n\n');
+}
+
+/** What Mochi sees on screen right now, when Live Assist is on. */
+function liveContext(): string {
+  if (!getLiveMode()) return '';
+  const live = getLiveRuntime();
+  return [live.memory.formatForPrompt(), live.awareness.formatSummary()].filter(Boolean).join('\n\n');
 }
 
 /** parseMuseReply falls back to `{say: raw}` on failure; a real parse can never yield say === raw. */
@@ -360,22 +386,57 @@ function stripStreamingDelta(text: string): string {
 }
 
 async function loop(deps: AgentDeps, threadId: string, emit: Emit, stop?: AbortSignal): Promise<AgentResult> {
+  const startedAt = performance.now();
+  const since = () => Math.round(performance.now() - startedAt);
+  const timing: ReplyTiming = { firstWordMs: null, totalMs: 0, loadMs: 0, modelCalls: 0, tokensRead: 0, tokensReused: 0 };
+  const timedEmit: Emit = (e) => {
+    if (e.event === 'say') timing.firstWordMs ??= since();
+    emit(e);
+  };
+  const onStats = (s: ChatStats) => {
+    timing.loadMs += s.loadMs ?? 0;
+    timing.tokensRead += s.tokensRead ?? 0;
+    timing.tokensReused += s.tokensReused ?? 0;
+  };
+  try {
+    return await runSteps(deps, threadId, timedEmit, stop, timing, onStats);
+  } finally {
+    timing.totalMs = since();
+    deps.onReply?.(timing);
+  }
+}
+
+async function runSteps(
+  deps: AgentDeps,
+  threadId: string,
+  emit: Emit,
+  stop: AbortSignal | undefined,
+  timing: ReplyTiming,
+  onStats: (s: ChatStats) => void,
+): Promise<AgentResult> {
   const { db, chat } = deps;
-  const history = (): StoredMessage[] => [
-    { role: 'system', content: systemPrompt(db) },
-    ...getMessages(db, threadId)
-      .slice(-HISTORY_WINDOW)
-      .map((m) => {
-        if (m.role === 'assistant' && m.content) {
-          const parsed = tryParse(m.content);
-          if (parsed) return { ...m, content: parsed.say };
-        }
-        if (m.role === 'tool' && m.content.length > 1500) {
-          return { ...m, content: `${m.content.slice(0, 1500)}…` };
-        }
-        return m;
-      }),
-  ];
+  // Set once, so the steps of one reply can reuse what the model has already read.
+  const now = `[Now: ${new Date().toString()}]`;
+  const history = (): StoredMessage[] => {
+    const shown = storedHistory();
+    const newest = shown.findLastIndex((m) => m.role === 'user');
+    if (newest >= 0) shown[newest] = { ...shown[newest], content: `${now}\n\n${shown[newest].content}` };
+    const screen = liveContext();
+    const last = shown.length - 1;
+    if (screen && last >= 0) shown[last] = { ...shown[last], content: `${shown[last].content}\n\n${screen}` };
+    return [{ role: 'system', content: systemPrompt(db) }, ...shown];
+  };
+  const storedHistory = (): StoredMessage[] =>
+    visibleWindow(getMessages(db, threadId)).map((m) => {
+      if (m.role === 'assistant' && m.content) {
+        const parsed = tryParse(m.content);
+        if (parsed) return { ...m, content: parsed.say };
+      }
+      if (m.role === 'tool' && m.content.length > 1500) {
+        return { ...m, content: `${m.content.slice(0, 1500)}…` };
+      }
+      return m;
+    });
 
   const emittedCards: Card[] = [];
   const emittedChips: string[] = [];
@@ -394,8 +455,15 @@ async function loop(deps: AgentDeps, threadId: string, emit: Emit, stop?: AbortS
     let inThink = false;
     // Stream replies live, except right after browser_open so we can strip any hallucinated
     // "I don't know / can't see what's in it" filler before it hits the UI.
+    timing.modelCalls++;
     const request = chat({
       signal,
+      onWaking: () => emit({ event: 'status', data: { state: 'waking' } }),
+      onStats: (s) => {
+        // Loading is over: a slow answer after this is thinking.
+        if (s.loadMs !== undefined && !streamedSay) emit({ event: 'status', data: { state: 'thinking' } });
+        onStats(s);
+      },
       messages: history(),
       tools: step < MAX_TOOL_STEPS,
       onToken:
@@ -531,7 +599,7 @@ async function runTool(
     return null;
   }
 
-  const visible = getMessages(db, threadId).slice(-HISTORY_WINDOW);
+  const visible = visibleWindow(getMessages(db, threadId));
   const trustApproval = needsTrustApproval(tool.name, args, visible);
 
   let refused = false;

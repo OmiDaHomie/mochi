@@ -1,13 +1,15 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { MOCHI_V3_SYSTEM_PROMPT } from './agent.ts';
 import { loadConfig } from './config.ts';
 import { openDb } from './db.ts';
-import { ollamaChat, unloadModel } from './ollama.ts';
+import { ollamaChat, unloadModel, warmOllama } from './ollama.ts';
 import { updateLiveConfig } from './pc/overlayBus.ts';
 import { defaultSafetyConfig } from './pc/safety.ts';
 import { createLoyal, LOYAL_MODEL } from './loyal.ts';
 import { createPhoneAccess } from './phoneAccess.ts';
 import { startProactiveScheduler } from './proactive.ts';
+import { createReplyLog } from './replyLog.ts';
 import { createApp } from './server.ts';
 import { createSettings } from './settings.ts';
 import { isTelegramConfigured, startTelegramPolling } from './telegram.ts';
@@ -26,16 +28,21 @@ try {
 }
 
 const db = openDb(config.dbPath);
-// Ollama can't load Loyal 6GB yet, so Mochi runs its engine itself.
-const loyal = config.model === LOYAL_MODEL ? createLoyal() : undefined;
+// Always instantiate Loyal controller so Settings can hot-switch between Loyal 6GB and Ollama models.
+const loyal = createLoyal({ rules: MOCHI_V3_SYSTEM_PROMPT });
 const { ollamaUrl, model: envModel } = config;
 const settings = createSettings(process.env.SETTINGS_PATH || resolve(import.meta.dirname, '..', 'settings.json'));
 const saved = settings.get();
 // The model picked in Settings, unless MODEL in server/.env has changed since.
-let model = (!loyal && saved.modelInsteadOf === envModel && saved.model) || envModel;
+let model = (saved.modelInsteadOf === envModel && saved.model) || envModel;
+const ollamaChatFn = ollamaChat(ollamaUrl, () => model);
 const setModel = (next: string) => {
   if (next === model) return;
-  void unloadModel(ollamaUrl, model);
+  if (model === LOYAL_MODEL) {
+    loyal.stop();
+  } else {
+    void unloadModel(ollamaUrl, model);
+  }
   model = next;
   settings.set({ model: next, modelInsteadOf: envModel });
 };
@@ -47,7 +54,13 @@ const safetyConfig = {
   ...(saved.appPermissions ? { appPermissions: saved.appPermissions } : {}),
 };
 if (saved.controlMode) updateLiveConfig({ controlMode: saved.controlMode });
-const deps = { db, chat: loyal?.chat ?? ollamaChat(ollamaUrl, () => model), safetyConfig };
+const deps = {
+  db,
+  chat: (args: Parameters<typeof ollamaChatFn>[0]) =>
+    model === LOYAL_MODEL ? loyal.chat(args) : ollamaChatFn(args),
+  safetyConfig,
+  onReply: createReplyLog(resolve(import.meta.dirname, '..', 'logs', 'replies.log'), () => model),
+};
 const phoneAccess = createPhoneAccess({ port: config.port + 1, publicHost: config.publicHost });
 const app = createApp(deps, {
   ...config,
@@ -55,9 +68,13 @@ const app = createApp(deps, {
     return model;
   },
   phoneAccess,
-  modelStatus: loyal?.status,
+  get modelStatus() {
+    return model === LOYAL_MODEL ? loyal.status : undefined;
+  },
+  loyalStatus: loyal.status,
   settings,
   setModel,
+  warmModel: () => (model === LOYAL_MODEL ? loyal.warm() : warmOllama(ollamaUrl, model)),
 });
 const scheme = config.tlsCert && config.tlsKey ? 'https' : 'http';
 app.listen(config.port, config.bind, () => {

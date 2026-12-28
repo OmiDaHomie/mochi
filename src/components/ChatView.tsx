@@ -35,6 +35,10 @@ interface ChatViewProps {
   settings: AppSettings;
   mascotState: MascotState;
   isStreaming: boolean;
+  /** The model is still loading. */
+  isWaking: boolean;
+  /** The person started writing a message. */
+  onCompose: () => void;
   isGeneratingImage: boolean;
   liveTokensPerSec: number | null;
   killSwitchActive: boolean;
@@ -94,6 +98,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   settings,
   mascotState,
   isStreaming,
+  isWaking,
+  onCompose,
   isGeneratingImage,
   liveTokensPerSec,
   killSwitchActive,
@@ -237,7 +243,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const mood: MascotState = isLive ? 'listening' : mascotState;
   const isNewChat = !loading && !messages.some((m) => m.role === 'user');
   const busy = isStreaming || isGeneratingImage || isLive || mascotState === 'approval';
-  const status = STATUS[mood];
+  const waiting = isWaking ? 'Waking up' : STATUS.thinking;
+  const status = isStreaming && mood === 'typing' ? waiting : STATUS[mood];
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -337,7 +344,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               ) : (
                 <div className="text-[16px] leading-6" aria-live={isLast ? 'polite' : undefined}>
                   {isLast && isStreaming && !msg.content ? (
-                    <p className="text-[var(--ink-muted)]">Thinking</p>
+                    <p className="text-[var(--ink-muted)]">{waiting}</p>
                   ) : (
                     <p className="whitespace-pre-wrap break-words">{msg.content}</p>
                   )}
@@ -493,7 +500,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
             ref={inputRef}
             type="text"
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onPointerDown={() => imagineMode || onCompose()}
+            onChange={(e) => {
+              setInput(e.target.value);
+              if (!imagineMode) onCompose();
+            }}
             placeholder={imagineMode ? 'Describe the image' : `Message ${BRAND.name}`}
             aria-label={imagineMode ? 'Describe the image' : `Message ${BRAND.name}`}
             className="h-11 min-w-0 flex-1 bg-transparent text-[16px] outline-none placeholder:text-[var(--ink-muted)]"
