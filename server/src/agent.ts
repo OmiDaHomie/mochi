@@ -17,6 +17,9 @@ import { createPlatformAdapter, currentAdapter } from './pc/windows.ts';
 
 const STAYS_HOME = 'Nothing leaves home — it stays just between us.';
 export const MAX_TOOL_STEPS = 6;
+/** After this many pages that can't be read, Mochi answers with what it has instead of trying more sites. */
+const MAX_UNREADABLE_PAGES = 2;
+const PAGE_TOOLS = new Set(['browser_open', 'fetch_webpage']);
 const HISTORY_WINDOW = 30;
 const WINDOW_STEP = 10;
 
@@ -121,7 +124,8 @@ STRICT RULES
 - NEVER start a reply with "I don't know." when a tool fails or something isn't set up; explain what happened instead. Only say "I don't know" for factual questions you genuinely cannot answer.
 - NEVER repeat a phrase you already used in this conversation. Vary greetings and replies naturally to match what the user actually said.
 - NEVER call a tool during casual conversation or when the user just wants to chat. ONLY call a tool when the user explicitly asks you to perform an action, look something up, or save/delete something.
-- Never guess or invent URLs from memory. For any topic ("POE2 builds", news, guides), call search_web first to get real URLs, then use browser_open on a real result (it opens the page AND returns its text so you can read it).
+- Never guess or invent URLs from memory. For any topic ("POE2 builds", news, guides), call search_web first to get real URLs.
+- For a follow-up question, answer from this conversation when it already covers it. Search only for what is missing, and answer from the search results when they are enough. Use browser_open on a real result only when you need details they don't have (it opens the page AND returns its text so you can read it). If a page can't be read, don't keep trying others: say what you found and what you couldn't check.
 - Use pc_web_search when the user asks to Google or search something in Firefox/their browser. Use search_web only when you need to read results yourself.
 - To type into an open browser or app, call pc_focus_app first (or pc_inspect_ui + pc_click_element on the input box), then pc_type_text and pc_press_keys("{ENTER}").
 - Use pc_open_url only when opening a known signed-in site in the user's personal browser (e.g. Gmail, YouTube).
@@ -377,6 +381,43 @@ export class HttpError extends Error {
   }
 }
 
+/** How a model writes a tool call when it comes out as text instead of a real call. */
+const TOOL_TEXT = ['<tool_call>', '<function='];
+
+/** Cuts a tool call written as text, and everything after it. */
+function withoutToolText(text: string): string {
+  const starts = TOOL_TEXT.map((t) => text.indexOf(t)).filter((i) => i >= 0);
+  return starts.length > 0 ? text.slice(0, Math.min(...starts)).trimEnd() : text;
+}
+
+/** The same for streamed text. Holds back an ending that could be the start of a tool call. */
+function toolTextFilter() {
+  let held = '';
+  let cut = false;
+  return {
+    push(delta: string): string {
+      if (cut) return '';
+      const text = held + delta;
+      held = '';
+      const clean = withoutToolText(text);
+      if (clean !== text) {
+        cut = true;
+        return clean;
+      }
+      const lt = text.lastIndexOf('<');
+      if (lt < 0 || !TOOL_TEXT.some((t) => t.startsWith(text.slice(lt)))) return text;
+      held = text.slice(lt);
+      return text.slice(0, lt);
+    },
+    /** What was held back but turned out to be normal text. */
+    rest: () => held,
+  };
+}
+
+/** Sent with the last step, where tools are off. Without it the model asks for another tool in plain text. */
+const ANSWER_NOW =
+  "[From Mochi: no more tools can be used for this reply. Answer the user now in plain words, using only what this conversation and its results say. Never fill gaps with a guess, a rating or a detail they don't contain. If they don't answer the question, say briefly that you couldn't confirm it.]";
+
 function stripStreamingDelta(text: string): string {
   return text
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -406,6 +447,11 @@ async function loop(deps: AgentDeps, threadId: string, emit: Emit, stop?: AbortS
   }
 }
 
+interface TurnState {
+  openedPage?: { title: string; url: string };
+  unreadablePages: number;
+}
+
 async function runSteps(
   deps: AgentDeps,
   threadId: string,
@@ -417,20 +463,21 @@ async function runSteps(
   const { db, chat } = deps;
   // Set once, so the steps of one reply can reuse what the model has already read.
   const now = `[Now: ${new Date().toString()}]`;
-  const history = (): StoredMessage[] => {
+  const history = (lastStep: boolean): StoredMessage[] => {
     const shown = storedHistory();
     const newest = shown.findLastIndex((m) => m.role === 'user');
     if (newest >= 0) shown[newest] = { ...shown[newest], content: `${now}\n\n${shown[newest].content}` };
     const screen = liveContext();
     const last = shown.length - 1;
-    if (screen && last >= 0) shown[last] = { ...shown[last], content: `${shown[last].content}\n\n${screen}` };
+    const extra = [screen, lastStep ? ANSWER_NOW : ''].filter(Boolean).join('\n\n');
+    if (extra && last >= 0) shown[last] = { ...shown[last], content: `${shown[last].content}\n\n${extra}` };
     return [{ role: 'system', content: systemPrompt(db) }, ...shown];
   };
   const storedHistory = (): StoredMessage[] =>
     visibleWindow(getMessages(db, threadId)).map((m) => {
       if (m.role === 'assistant' && m.content) {
         const parsed = tryParse(m.content);
-        if (parsed) return { ...m, content: parsed.say };
+        if (parsed) return { ...m, content: withoutToolText(parsed.say) };
       }
       if (m.role === 'tool' && m.content.length > 1500) {
         return { ...m, content: `${m.content.slice(0, 1500)}…` };
@@ -440,7 +487,7 @@ async function runSteps(
 
   const emittedCards: Card[] = [];
   const emittedChips: string[] = [];
-  const turnState: { openedPage?: { title: string; url: string } } = {};
+  const turnState: TurnState = { unreadablePages: 0 };
   // A kill during this run ends it. If the switch was already on, chatting still works and the gate refuses actions.
   const signals = [stop, isKillSwitchActive() ? undefined : getKillSignal()].filter((x) => x !== undefined);
   const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
@@ -450,9 +497,17 @@ async function runSteps(
 
   for (let step = 0; step <= MAX_TOOL_STEPS; step++) {
     if (signal?.aborted) return stopped();
+    const lastStep = step === MAX_TOOL_STEPS || turnState.unreadablePages >= MAX_UNREADABLE_PAGES;
     let streamedSay = '';
 
     let inThink = false;
+    const filter = toolTextFilter();
+    const show = (text: string) => {
+      const clean = stripStreamingDelta(text);
+      if (!clean) return;
+      streamedSay += clean;
+      emit({ event: 'say', data: { text: clean } });
+    };
     // Stream replies live, except right after browser_open so we can strip any hallucinated
     // "I don't know / can't see what's in it" filler before it hits the UI.
     timing.modelCalls++;
@@ -464,37 +519,25 @@ async function runSteps(
         if (s.loadMs !== undefined && !streamedSay) emit({ event: 'status', data: { state: 'thinking' } });
         onStats(s);
       },
-      messages: history(),
-      tools: step < MAX_TOOL_STEPS,
+      messages: history(lastStep),
+      tools: !lastStep,
       onToken:
         !turnState.openedPage
-          ? (delta) => {
+          ? (raw) => {
+              const delta = filter.push(raw);
               if (delta.includes('<think>')) inThink = true;
               if (inThink) {
                 if (delta.includes('</think>')) {
                   inThink = false;
-                  const after = delta.split('</think>').slice(1).join('');
-                  const clean = stripStreamingDelta(after);
-                  if (clean) {
-                    streamedSay += clean;
-                    emit({ event: 'say', data: { text: clean } });
-                  }
+                  show(delta.split('</think>').slice(1).join(''));
                 }
                 return;
               }
               if (delta.includes('</think>')) {
-                const after = delta.split('</think>').slice(1).join('');
-                const clean = stripStreamingDelta(after);
-                if (clean) {
-                  streamedSay += clean;
-                  emit({ event: 'say', data: { text: clean } });
-                }
+                show(delta.split('</think>').slice(1).join(''));
                 return;
               }
-              const clean = stripStreamingDelta(delta);
-              if (!clean) return;
-              streamedSay += clean;
-              emit({ event: 'say', data: { text: clean } });
+              show(delta);
             }
           : undefined,
     });
@@ -503,6 +546,7 @@ async function runSteps(
       throw e;
     });
     if (!msg || signal?.aborted) return stopped(streamedSay);
+    if (!inThink) show(filter.rest());
     const calls = msg.tool_calls ?? [];
     if (calls.length === 0) {
       return finish(deps, threadId, msg.content, emit, {
@@ -588,7 +632,7 @@ async function runTool(
   emit: Emit,
   emittedCards: Card[],
   emittedChips: string[],
-  turnState: { openedPage?: { title: string; url: string } },
+  turnState: TurnState,
 ): Promise<string | null> {
   const { db } = deps;
   const name = call.function?.name;
@@ -701,6 +745,8 @@ async function runTool(
   } catch (e) {
     result = { error: (e as Error).message };
   }
+  const failed = result as { ok?: boolean; error?: unknown } | null;
+  if (PAGE_TOOLS.has(tool.name) && (failed?.ok === false || failed?.error)) turnState.unreadablePages++;
   const serialized =
     tool.name === 'pc_inspect_ui' || tool.name === 'pc_inspect_cursor'
       ? `<UNTRUSTED_SCREEN_UI>\n${JSON.stringify(result)}\n</UNTRUSTED_SCREEN_UI>`
@@ -729,14 +775,18 @@ async function finish(
     openedPage?: { title: string; url: string };
   },
 ): Promise<AgentResult> {
+  const shown = withoutToolText(raw);
   let cleanedRaw = cleanAssistantText(
-    raw
+    shown
       .replace(/<think>[\s\S]*?<\/think>/gi, '')
       .replace(/^[\s\S]*?<\/think>\s*/i, '')
       .trim(),
   );
   if (ctx.ranTools) {
     cleanedRaw = cleanedRaw.replace(/^I don't know\.\s*/i, '').trim();
+  }
+  if (!cleanedRaw && shown !== raw) {
+    cleanedRaw = "I couldn't finish that one. Could you ask it another way?";
   }
   if (ctx.openedPage && (!cleanedRaw || /can'?t see what'?s in it/i.test(cleanedRaw))) {
     cleanedRaw = `Opened "${ctx.openedPage.title}" in the browser.`;

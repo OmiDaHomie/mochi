@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { listUserFiles, readUserFile, resolveSafeUserPath } from '../src/pc/desktopFiles.ts';
-import { readPageSnapshot, shouldAllowNavigation, validateBrowserUrl } from '../src/pc/playwrightBrowser.ts';
+import { botCheckError, readPageSnapshot, shouldAllowNavigation, validateBrowserUrl } from '../src/pc/playwrightBrowser.ts';
 
 describe('Desktop files scoping & Playwright browser guards', () => {
   const dirs: string[] = [];
@@ -54,6 +54,13 @@ describe('Desktop files scoping & Playwright browser guards', () => {
     expect(await shouldAllowNavigation('http://127.0.0.1:8787/health', true, publicLookup)).toBe(false);
     expect(await shouldAllowNavigation('https://paypal.com/signin', true, publicLookup)).toBe(false);
     expect(await shouldAllowNavigation('http://127.0.0.1:8787/icon.png', false, publicLookup)).toBe(true);
+  });
+
+  it('recognises a bot check shown instead of the page', () => {
+    for (const t of ['Just a moment...', "Making sure you're not a bot!", 'Attention Required! | Cloudflare']) {
+      expect(botCheckError(t)).toMatch(/could not be read/);
+    }
+    for (const t of ['PoE 2 Class Tier List (1.0)', 'Amazon - Path of Exile 2 Wiki', '']) expect(botCheckError(t)).toBeUndefined();
   });
 
   it('readPageSnapshot passes maxTextChars and maxInteractive bounds to page.evaluate', async () => {

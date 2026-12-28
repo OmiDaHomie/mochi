@@ -152,10 +152,20 @@ export async function readPageSnapshot(
   );
 }
 
+const BOT_CHECK_TITLE =
+  /^just a moment|not a bot\b|attention required.*cloudflare|verify(?:ing)? (?:that )?you are (?:a )?human|are you a robot|checking your browser/i;
+
+/** Says so when a site showed a bot check instead of its page, so the model doesn't take it for the page. */
+export function botCheckError(title: string): string | undefined {
+  return BOT_CHECK_TITLE.test(title.trim())
+    ? 'This site shows a bot check, so its page could not be read. Answer from what you already have, or tell the user you could not read it.'
+    : undefined;
+}
+
 export async function browserOpen(
   rawUrl: string,
   opts?: { headless?: boolean; lookupFn?: typeof lookup },
-): Promise<{ ok: boolean; url: string; title: string } & PageSnapshot> {
+): Promise<{ ok: boolean; url: string; title: string; error?: string } & PageSnapshot> {
   const safeUrl = await validateBrowserUrl(rawUrl, opts?.lookupFn);
   const p = await ensurePage(opts?.headless ?? false);
   await p.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -165,6 +175,8 @@ export async function browserOpen(
   }
   const title = await p.title().catch(() => '');
   let snapshot: PageSnapshot = { text: '', interactive: [] };
+  const error = botCheckError(title);
+  if (error) return { ok: false, error, url: safeUrl, title, ...snapshot };
   try {
     snapshot = await readPageSnapshot(p, 1500, 12);
   } catch {
@@ -177,6 +189,7 @@ export async function browserRead(): Promise<{
   ok: boolean;
   url: string;
   title: string;
+  error?: string;
 } & PageSnapshot> {
   if (!page || page.isClosed()) {
     throw new Error('No browser page is open yet. Call browser_open first.');
@@ -186,6 +199,8 @@ export async function browserRead(): Promise<{
     throw new Error('Blocked for safety: current page is on the protected blocklist.');
   }
   const title = await page.title();
+  const error = botCheckError(title);
+  if (error) return { ok: false, error, url, title, text: '', interactive: [] };
   const data = await readPageSnapshot(page, 3000, 30);
   return { ok: true, url, title, text: data.text, interactive: data.interactive };
 }

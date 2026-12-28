@@ -157,7 +157,35 @@ describe('agent loop', () => {
     const r = await runChat({ db, chat }, { text: 'loop' }, () => {});
     expect(r.status).toBe('complete');
     expect(calls.map((c) => c.tools)).toEqual([...Array(MAX_TOOL_STEPS).fill(true), false]);
+    // The model is told to answer, only on the last step.
+    expect(calls.map((c) => c.messages.at(-1)!.content.includes('no more tools'))).toEqual([...Array(MAX_TOOL_STEPS).fill(false), true]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_tasks').get()).toEqual({ n: MAX_TOOL_STEPS });
+  });
+
+  it.each([
+    ['only a tool call', ['<tool_', 'call>\n<function=browser_open>', '\n<parameter=url>'], '', "I couldn't finish that one. Could you ask it another way?"],
+    ['words before a tool call', ['She is ', 'solid.\n<', 'function=browser_open>', '<parameter=url>'], 'She is solid.', 'She is solid.'],
+    ['a normal "<"', ['5 <', ' 6, and I <', '3 tea <'], '5 < 6, and I <3 tea <', '5 < 6, and I <3 tea <'],
+  ])('never shows a tool call written as text: %s', async (_name, deltas, streamed, say) => {
+    const db = openDb(':memory:');
+    const events: AgentEvent[] = [];
+    const chat: ChatFn = async ({ onToken }) => {
+      for (const d of deltas) onToken?.(d);
+      return { role: 'assistant', content: deltas.join('') };
+    };
+    const r = await runChat({ db, chat }, { text: 'is she any good?' }, (e) => events.push(e));
+    expect(r).toMatchObject({ status: 'complete', reply: { say } });
+    const shown = events.filter((e) => e.event === 'say').map((e) => (e.data as { text: string }).text).join('');
+    expect(shown.trim()).toBe(streamed || say);
+  });
+
+  it('answers after two pages it could not read, instead of trying more', async () => {
+    const db = openDb(':memory:');
+    const open = { tool_calls: [call('browser_open', { url: 'https://paypal.com' })] };
+    const { chat, calls } = mockChat([open, open, { content: "I couldn't confirm that." }]);
+    const r = await runChat({ db, chat }, { text: 'is she any good? See https://paypal.com' }, () => {});
+    expect(r).toMatchObject({ status: 'complete', reply: { say: "I couldn't confirm that." } });
+    expect(calls.map((c) => c.tools)).toEqual([true, true, false]);
   });
 
   it('extracts say from JSON with stray trailing quote or truncation without leaking raw JSON', async () => {
