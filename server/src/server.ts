@@ -16,6 +16,7 @@ import {
 import type { Config } from './config.ts';
 import { isNtfyConfigured } from './notifier.ts';
 import { listOllamaModels, ollamaStatus, type ModelStatus } from './ollama.ts';
+import { LOYAL_BYTES, LOYAL_MODEL } from './loyal.ts';
 import type { ProactiveDeps } from './proactive.ts';
 import { createReminder, deleteReminder, listReminders } from './reminders.ts';
 import { deleteRoutine, findRoutine, listRoutines, matchRoutineTrigger, runSavedRoutine } from './routines.ts';
@@ -132,9 +133,12 @@ export type AppConfig = Pick<Config, 'deviceToken' | 'corsOrigin' | 'ollamaUrl' 
   phoneAccess?: PhoneAccess;
   /** Set when something other than Ollama runs the model. */
   modelStatus?: () => Promise<ModelStatus>;
+  loyalStatus?: () => Promise<ModelStatus>;
   settings?: SettingsStore;
   /** Changes the model for every reply from now on. */
   setModel?: (model: string) => void;
+  /** Loads the model before it is needed. */
+  warmModel?: () => Promise<void>;
 };
 
 const VOICE_APPROVE_RE =
@@ -257,9 +261,12 @@ interface RouteCtx {
   updater: Updater;
   phoneAccess?: PhoneAccess;
   modelStatus?: () => Promise<ModelStatus>;
+  loyalStatus?: () => Promise<ModelStatus>;
   settings?: SettingsStore;
   /** Changes the model for every reply from now on. */
   setModel?: (model: string) => void;
+  /** Loads the model before it is needed. */
+  warmModel?: () => Promise<void>;
   ollamaUrl: string;
   model: string;
   bind?: string;
@@ -391,6 +398,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     return json(res, 200, { ok: true, interrupted: hadActive });
   }
   if (req.method === 'POST' && pathname === '/pc/voice/start') {
+    void config.warmModel?.();
     const started = await startManualVoiceRecording();
     return json(res, started.ok ? 200 : 500, started);
   }
@@ -464,6 +472,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
       live.controller.handleInstantCommand('stop');
       emitOverlay({ kind: 'clear' });
     }
+    if (active) void config.warmModel?.();
     emitOverlay({ kind: 'live_mode', active });
     return json(res, 200, { ok: true, active });
   }
@@ -723,14 +732,29 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
     return json(res, 202, { ok: true, restarting: desktopPid ? 'desktop' : 'server' });
   }
   if (req.method === 'GET' && pathname === '/models') {
-    return json(res, 200, { model: config.model, fixed: Boolean(config.modelStatus), models: await listOllamaModels(config.ollamaUrl) });
+    const models = await listOllamaModels(config.ollamaUrl);
+    const loyalReady = config.loyalStatus ? (await config.loyalStatus()).reachable : false;
+    const allModels =
+      loyalReady && !models.some((m) => m.name === LOYAL_MODEL)
+        ? [{ name: LOYAL_MODEL, sizeBytes: LOYAL_BYTES }, ...models]
+        : models;
+    const fixed = Boolean(config.modelStatus && !config.loyalStatus);
+    return json(res, 200, { model: config.model, fixed, models: allModels });
   }
   if (req.method === 'POST' && pathname === '/model') {
     const body = await readJson(req);
     const model = typeof body.model === 'string' ? body.model.trim() : '';
     if (!model) throw new HttpError(400, 'model is required');
-    if (config.modelStatus || !config.setModel) throw new HttpError(409, 'This model is set in server/.env.');
-    if (!(await ollamaStatus(config.ollamaUrl, model)).modelInstalled) throw new HttpError(404, `${model} is not installed in Ollama.`);
+    if ((config.modelStatus && !config.loyalStatus) || !config.setModel) {
+      throw new HttpError(409, 'This model is set in server/.env.');
+    }
+    if (model === LOYAL_MODEL) {
+      if (!config.loyalStatus || !(await config.loyalStatus()).reachable) {
+        throw new HttpError(404, 'Loyal 6GB is not installed. Run "npm.cmd run loyal".');
+      }
+    } else if (!(await ollamaStatus(config.ollamaUrl, model)).modelInstalled) {
+      throw new HttpError(404, `${model} is not installed in Ollama.`);
+    }
     config.setModel(model);
     return json(res, 200, { ok: true, model });
   }
@@ -809,6 +833,10 @@ function pruneExpired(map: Map<string, number>, now = Date.now()) {
   if (req.method === 'POST' && pathname === '/auth/google/disconnect') {
     disconnectCalendar();
     return json(res, 200, { ok: true, calendarConfigured: false });
+  }
+  if (req.method === 'POST' && pathname === '/warm') {
+    void config.warmModel?.();
+    return json(res, 202, { ok: true });
   }
   if (req.method === 'POST' && pathname === '/chat') {
     const body = await readJson(req);

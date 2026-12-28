@@ -7,7 +7,7 @@ import { resumeApproval, runChat } from '../src/agent.ts';
 import { openDb, type StoredMessage } from '../src/db.ts';
 import { estimatePromptTokens, loadMemoryFiles } from '../src/memoryFiles.ts';
 import type { ChatFn } from '../src/ollama.ts';
-import { fetchWebpage } from '../src/pc/browser.ts';
+import { fetchWebpage, searchAndRead } from '../src/pc/browser.ts';
 import type { PlatformAdapter } from '../src/pc/platform.ts';
 import { DEFAULT_BLOCKED_APPS, defaultSafetyConfig, evaluateSafety, isBlockedKeyCombo } from '../src/pc/safety.ts';
 import { createApp } from '../src/server.ts';
@@ -120,6 +120,42 @@ describe('fetchWebpage SSRF & blocklist', () => {
     expect(res.text).toContain('Hello & welcome');
     expect(res.text).not.toContain('alert(1)');
     expect(res.text!.length).toBeLessThanOrEqual(2500);
+  });
+
+  const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+  const html = (body: string, status = 200, headers: Record<string, string> = {}) =>
+    new Response(body, { status, headers: { 'content-type': 'text/html', ...headers } });
+
+  it('follows redirects, but never to a private or blocked address', async () => {
+    const visited: string[] = [];
+    const fetchFn = (async (u: string) => {
+      visited.push(u);
+      if (u === 'https://example.com/ok') return html('', 301, { location: '/moved' });
+      if (u === 'https://example.com/bad') return html('', 302, { location: 'http://127.0.0.1:8787/health' });
+      if (u === 'https://example.com/loop') return html('', 302, { location: '/loop' });
+      return html('<p>Arrived</p>');
+    }) as unknown as typeof fetch;
+    const read = (path: string) => fetchWebpage(`https://example.com/${path}`, { lookupFn: publicLookup, fetchFn });
+    expect(await read('ok')).toMatchObject({ ok: true, url: 'https://example.com/moved', text: 'Arrived' });
+    expect(await read('bad')).toMatchObject({ ok: false, error: expect.stringMatching(/private or local/) });
+    expect(visited).not.toContain('http://127.0.0.1:8787/health');
+    expect(await read('loop')).toMatchObject({ ok: false, error: 'Too many redirects.' });
+  });
+
+  it('searches and reads the pages that allow it, keeping the part about the question', async () => {
+    const link = (u: string) => `<a class="result__a" href="${u}">T</a><a class="result__snippet">S</a>`;
+    const filler = Array.from({ length: 60 }, (_, i) => `<p>Unrelated paragraph number ${i} about gardening and weather.</p>`).join('');
+    const fetchFn = (async (u: string) => {
+      if (u.includes('duckduckgo')) return html(link('https://a.example/') + link('https://b.example/') + link('https://c.example/'));
+      if (u.startsWith('https://a.')) return html('no', 403);
+      if (u.startsWith('https://b.')) return html('<title>Just a moment...</title>');
+      return html(`${filler}<p>The Huntress is ranked A tier for spears.</p>${filler}`);
+    }) as unknown as typeof fetch;
+    const r = await searchAndRead('is Huntress good', { fetchFn, lookupFn: publicLookup });
+    expect(r.results.map((x) => x.url)).toEqual(['https://c.example/', 'https://a.example/', 'https://b.example/']);
+    expect(r.results[0].page).toContain('Huntress is ranked A tier');
+    expect(r.results[0].page!.length).toBeLessThanOrEqual(1300);
+    expect(r.results.slice(1).every((x) => x.page === undefined)).toBe(true);
   });
 });
 

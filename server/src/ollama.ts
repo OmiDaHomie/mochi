@@ -19,6 +19,17 @@ export interface ChatRequest {
   onToken?: (delta: string) => void;
   /** Aborts the generation, used by the kill switch. */
   signal?: AbortSignal;
+  /** Called when the model has to load before it can read this. */
+  onWaking?: () => void;
+  onStats?: (stats: ChatStats) => void;
+}
+
+/** What one model call cost. Holds no message text. */
+export interface ChatStats {
+  loadMs?: number;
+  /** Prompt tokens the model had to read. Ollama doesn't always say how many it reused. */
+  tokensRead?: number;
+  tokensReused?: number;
 }
 
 const CHAT_TIMEOUT_MS = Number(process.env.MOCHI_CHAT_TIMEOUT_MS) || 90_000;
@@ -85,6 +96,7 @@ export interface OpenAiOptions {
   apiKey?: string;
   /** Replaces the default sampling settings. */
   params?: Record<string, unknown>;
+  onStats?: (stats: ChatStats) => void;
 }
 
 export async function openAiChat(
@@ -94,7 +106,7 @@ export async function openAiChat(
   activeTools: typeof OLLAMA_TOOLS | undefined,
   onToken?: (delta: string) => void,
   signal?: AbortSignal,
-  { label, apiKey, params }: OpenAiOptions = { label: 'The model server' },
+  { label, apiKey, params, onStats }: OpenAiOptions = { label: 'The model server' },
 ): Promise<StoredMessage> {
   const base = baseUrl.replace(/\/+$/, '');
   const useStream = Boolean(onToken);
@@ -176,7 +188,10 @@ export async function openAiChat(
               }>;
             };
           }>;
+          /** Sent by llama.cpp with the last chunk. */
+          timings?: { prompt_n?: number; cache_n?: number };
         };
+        if (chunk.timings) onStats?.({ tokensRead: chunk.timings.prompt_n, tokensReused: chunk.timings.cache_n });
         const deltaObj = chunk.choices?.[0]?.delta;
         if (deltaObj?.tool_calls?.length) {
           for (const tc of deltaObj.tool_calls) {
@@ -227,14 +242,40 @@ export function selectTools(tools: boolean): typeof OLLAMA_TOOLS | undefined {
   );
 }
 
+const KEEP_ALIVE = '30m';
+/** Has to match between warming and chatting, or Ollama loads the model again. */
+const NUM_CTX = 8192;
+
+async function isLoaded(ollamaUrl: string, model: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(500) });
+    const { models = [] } = (await res.json()) as { models?: Array<{ name: string }> };
+    return models.some((m) => m.name === (model.includes(':') ? model : `${model}:latest`));
+  } catch {
+    return true; // Unknown, so don't claim it is waking up.
+  }
+}
+
+/** Loads the model before it is needed. */
+export async function warmOllama(ollamaUrl: string, model: string): Promise<void> {
+  if (isOpenAiCompatUrl(ollamaUrl)) return;
+  await fetch(`${ollamaUrl}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, keep_alive: KEEP_ALIVE, options: { num_ctx: NUM_CTX } }),
+    signal: AbortSignal.timeout(CHAT_TIMEOUT_MS),
+  }).catch(() => {});
+}
+
 export function ollamaChat(ollamaUrl: string, currentModel: string | (() => string)): ChatFn {
-  return async ({ messages, tools, onToken, signal }) => {
+  return async ({ messages, tools, onToken, signal, onWaking, onStats }) => {
     const model = typeof currentModel === 'string' ? currentModel : currentModel();
     const activeTools = selectTools(tools);
 
     if (isOpenAiCompatUrl(ollamaUrl)) {
-      return openAiChat(ollamaUrl, model, messages, activeTools, onToken, signal);
+      return openAiChat(ollamaUrl, model, messages, activeTools, onToken, signal, { label: 'The model server', onStats });
     }
+    if (onWaking) void isLoaded(ollamaUrl, model).then((loaded) => loaded || onWaking());
 
     const useStream = Boolean(onToken);
     let res: Response;
@@ -248,8 +289,8 @@ export function ollamaChat(ollamaUrl: string, currentModel: string | (() => stri
           messages,
           stream: useStream,
           think: false,
-          keep_alive: '30m',
-          options: { num_ctx: 8192, num_predict: 1024, temperature: 0.45, repeat_penalty: 1.15 },
+          keep_alive: KEEP_ALIVE,
+          options: { num_ctx: NUM_CTX, num_predict: 1024, temperature: 0.45, repeat_penalty: 1.15 },
           ...(activeTools && activeTools.length > 0 ? { tools: activeTools } : {}),
         }),
       });
@@ -284,7 +325,15 @@ export function ollamaChat(ollamaUrl: string, currentModel: string | (() => stri
         const trimmed = line.trim();
         if (!trimmed) continue;
         try {
-          const chunk = JSON.parse(trimmed) as { message?: StoredMessage };
+          const chunk = JSON.parse(trimmed) as {
+            message?: StoredMessage;
+            done?: boolean;
+            load_duration?: number;
+            prompt_eval_count?: number;
+          };
+          if (chunk.done) {
+            onStats?.({ loadMs: Math.round((chunk.load_duration ?? 0) / 1e6), tokensRead: chunk.prompt_eval_count });
+          }
           if (chunk.message?.tool_calls?.length) {
             toolCalls = [...(toolCalls ?? []), ...chunk.message.tool_calls];
           }

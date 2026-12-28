@@ -21,6 +21,8 @@ export interface StreamAgentChatParams {
   onSay: (delta: string) => void;
   onCard: (card: Card) => void;
   onChips: (chips: string[]) => void;
+  /** True while the model is loading. */
+  onWaking?: (waking: boolean) => void;
 }
 
 export interface StreamAgentChatResult {
@@ -39,6 +41,7 @@ export interface RespondToApprovalParams {
   onSay: (delta: string) => void;
   onCard: (card: Card) => void;
   onChips: (chips: string[]) => void;
+  onWaking?: (waking: boolean) => void;
 }
 
 export interface ParsedSseEvent {
@@ -90,6 +93,7 @@ async function consumeAgentSse(
     onSay: (delta: string) => void;
     onCard: (card: Card) => void;
     onChips: (chips: string[]) => void;
+    onWaking?: (waking: boolean) => void;
   }
 ): Promise<StreamAgentChatResult> {
   if (!res.body) {
@@ -104,6 +108,11 @@ async function consumeAgentSse(
   const handleEvent = (parsed: ParsedSseEvent | null) => {
     if (!parsed) return;
     const { event, data } = parsed;
+
+    if (event === 'status') {
+      callbacks.onWaking?.((data as { state?: unknown } | null)?.state === 'waking');
+      return;
+    }
 
     if (event === 'say') {
       if (typeof data === 'string') {
@@ -241,7 +250,7 @@ export async function checkServerHealth(
 export async function streamAgentChat(
   params: StreamAgentChatParams
 ): Promise<StreamAgentChatResult> {
-  const { url, token, threadId, runId, text, images, signal, onSay, onCard, onChips } = params;
+  const { url, token, threadId, runId, text, images, signal, onSay, onCard, onChips, onWaking } = params;
   const base = serverUrl(url);
   const res = await fetch(`${base}/chat`, {
     method: 'POST',
@@ -261,13 +270,13 @@ export async function streamAgentChat(
     throw new Error(errText || `Agent /chat failed with HTTP ${res.status}`);
   }
 
-  return consumeAgentSse(res, { onSay, onCard, onChips });
+  return consumeAgentSse(res, { onSay, onCard, onChips, onWaking });
 }
 
 export async function respondToApproval(
   params: RespondToApprovalParams
 ): Promise<{ status: 'done' | 'paused'; approvalId?: string }> {
-  const { url, token, approvalId, approve, runId, signal, onSay, onCard, onChips } = params;
+  const { url, token, approvalId, approve, runId, signal, onSay, onCard, onChips, onWaking } = params;
   const base = serverUrl(url);
   const res = await fetch(`${base}/approvals/${encodeURIComponent(approvalId)}`, {
     method: 'POST',
@@ -282,8 +291,13 @@ export async function respondToApproval(
     throw new Error(errText || `Approval request failed with HTTP ${res.status}`);
   }
 
-  const result = await consumeAgentSse(res, { onSay, onCard, onChips });
+  const result = await consumeAgentSse(res, { onSay, onCard, onChips, onWaking });
   return { status: result.status, approvalId: result.approvalId };
+}
+
+/** Asks the PC to load the model now, so it is ready when the message is sent. */
+export async function warmServerModel(url: string, token: string): Promise<void> {
+  await fetch(`${serverUrl(url)}/warm`, { method: 'POST', headers: serverHeaders(token) });
 }
 
 /** Ends a reply on the PC. Closing the connection alone would leave the PC working on it. */

@@ -98,7 +98,7 @@ npm.cmd run loyal            # download, check and switch to it
 npm.cmd run loyal -- --off   # switch back to the model you used before
 ```
 
-Mochi loads it with your first message and frees the graphics memory after 5 minutes without one. Set `LOYAL_IDLE_SECONDS` in `server/.env` to change that. If it doesn't start, look at `server/logs/loyal-engine.log`. To remove it, switch back and delete `server/models/loyal`.
+Mochi loads it when you start writing or talking, and frees the graphics memory after 5 minutes without a message. After the first load it keeps about 1 GB in `server/models/loyal/warm`, so later loads are quicker. That file holds only Mochi's fixed rules and tools, never your chats or memories. Set `LOYAL_IDLE_SECONDS` in `server/.env` to change that. If it doesn't start, look at `server/logs/loyal-engine.log`. To remove it, switch back and delete `server/models/loyal`.
 
 The engine is built from source by `.github/workflows/loyal-engine.yml` and tested there with the real model on a processor. Graphics cards are not covered by that test.
 

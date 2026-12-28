@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
-import { isPrivateOrLocalIp } from './browser.ts';
+import { botCheckError, isPrivateOrLocalIp } from './browser.ts';
 import { getLiveConfig } from './overlayBus.ts';
 import { isBlockedUrl } from './safety.ts';
 
@@ -155,7 +155,7 @@ export async function readPageSnapshot(
 export async function browserOpen(
   rawUrl: string,
   opts?: { headless?: boolean; lookupFn?: typeof lookup },
-): Promise<{ ok: boolean; url: string; title: string } & PageSnapshot> {
+): Promise<{ ok: boolean; url: string; title: string; error?: string } & PageSnapshot> {
   const safeUrl = await validateBrowserUrl(rawUrl, opts?.lookupFn);
   const p = await ensurePage(opts?.headless ?? false);
   await p.goto(safeUrl, { waitUntil: 'domcontentloaded', timeout: 20_000 });
@@ -165,6 +165,8 @@ export async function browserOpen(
   }
   const title = await p.title().catch(() => '');
   let snapshot: PageSnapshot = { text: '', interactive: [] };
+  const error = botCheckError(title);
+  if (error) return { ok: false, error, url: safeUrl, title, ...snapshot };
   try {
     snapshot = await readPageSnapshot(p, 1500, 12);
   } catch {
@@ -177,6 +179,7 @@ export async function browserRead(): Promise<{
   ok: boolean;
   url: string;
   title: string;
+  error?: string;
 } & PageSnapshot> {
   if (!page || page.isClosed()) {
     throw new Error('No browser page is open yet. Call browser_open first.');
@@ -186,6 +189,8 @@ export async function browserRead(): Promise<{
     throw new Error('Blocked for safety: current page is on the protected blocklist.');
   }
   const title = await page.title();
+  const error = botCheckError(title);
+  if (error) return { ok: false, error, url, title, text: '', interactive: [] };
   const data = await readPageSnapshot(page, 3000, 30);
   return { ok: true, url, title, text: data.text, interactive: data.interactive };
 }

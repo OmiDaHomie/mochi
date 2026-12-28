@@ -35,6 +35,28 @@ describe('parseSseBlock', () => {
   });
 });
 
+describe('model status', () => {
+  it('says when the model is waking up and when it is done', async () => {
+    const stream = makeSseStream([
+      'event: status\ndata: {"state":"waking"}\n\nevent: status\ndata: {"state":"thinking"}\n\n',
+      'event: say\ndata: {"text":"Hi"}\n\nevent: done\ndata: {"threadId":"t","status":"complete"}\n\n',
+    ]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(stream)));
+    const waking: boolean[] = [];
+    await streamAgentChat({
+      url: 'http://127.0.0.1:8787',
+      token: 't',
+      text: 'hi',
+      onSay: () => {},
+      onCard: () => {},
+      onChips: () => {},
+      onWaking: (w) => waking.push(w),
+    });
+    vi.unstubAllGlobals();
+    expect(waking).toEqual([true, false]);
+  });
+});
+
 describe('checkServerHealth', () => {
   it('sends Bearer token header and parses health response', async () => {
     const fetchMock = vi.fn().mockResolvedValue(

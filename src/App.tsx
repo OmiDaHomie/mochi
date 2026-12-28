@@ -22,6 +22,7 @@ import {
   speakLocalText,
   stopAgentRun,
   streamAgentChat,
+  warmServerModel,
   triggerServerKill,
 } from './lib/agentClient';
 import { mergeThreads, withServerMessages } from './lib/threadSync';
@@ -58,6 +59,9 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingThreadId, setStreamingThreadId] = useState<string | null>(null);
+  /** The model is loading, so the reply takes a few seconds longer. */
+  const [isWaking, setIsWaking] = useState(false);
+  const warmedAtRef = useRef(0);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [transientMood, setTransientMood] = useState<'launching' | 'happy' | null>(null);
   const moodTimerRef = useRef<number | null>(null);
@@ -326,6 +330,13 @@ export default function App() {
     endReplyHere();
   };
 
+  // Called while a message is being written. Once in a while is enough to keep the model loaded.
+  const handleCompose = () => {
+    if (!settings.useAgentServer || Date.now() - warmedAtRef.current < 30_000) return;
+    warmedAtRef.current = Date.now();
+    void warmServerModel(settings.agentServerUrl, settings.deviceToken).catch(() => {});
+  };
+
   const newRunId = () => (runIdRef.current = `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
   const handleToggleKillSwitch = () => {
@@ -452,6 +463,7 @@ export default function App() {
     abortRef.current = controller;
     setIsStreaming(true);
     setStreamingThreadId(threadId);
+    setIsWaking(false);
     if (/^(?:(?:hey|ok)\s+)?(?:mochi|puiu)?[\s,]*(?:open|launch|start|search|take a screenshot|screenshot|volume|play|pause|mute)/i.test(text.trim())) {
       flashMood('launching', 2200);
     }
@@ -470,6 +482,7 @@ export default function App() {
           text,
           images: images?.map((img) => img.replace(/^data:image\/[^;]+;base64,/, '')),
           signal: controller.signal,
+          onWaking: setIsWaking,
           onSay: (delta) => {
             accumulatedSay += delta;
             updateThreadMessages(threadId, (prev) =>
@@ -642,6 +655,7 @@ export default function App() {
     abortRef.current = controller;
     setIsStreaming(true);
     setStreamingThreadId(threadId);
+    setIsWaking(false);
     if (approved) {
       flashMood('launching', 2200);
     }
@@ -653,6 +667,7 @@ export default function App() {
       approve: approved,
       runId: newRunId(),
       signal: controller.signal,
+      onWaking: setIsWaking,
       onSay: (delta) => {
         updateThreadMessages(threadId, (prev) =>
           prev.map((m) => (m.id === assistantId ? { ...m, content: m.content + delta } : m))
@@ -834,6 +849,8 @@ export default function App() {
                   settings={settings}
                   mascotState={mascotState}
                   isStreaming={isStreaming && streamingThreadId === activeThread?.id}
+                  isWaking={isWaking}
+                  onCompose={handleCompose}
                   isGeneratingImage={isGeneratingImage}
                   liveTokensPerSec={liveTokensPerSec}
                   killSwitchActive={killSwitchActive}

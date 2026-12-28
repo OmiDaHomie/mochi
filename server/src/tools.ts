@@ -8,7 +8,7 @@ import {
 import type { Db } from './db.ts';
 import { listRecentEmails, readEmail } from './gmail.ts';
 import { addNotebookFact, forgetNotebookFact, loadNotebook, looksLikeCredential } from './notebook.ts';
-import { fetchWebpage, searchWeb } from './pc/browser.ts';
+import { fetchWebpage, searchAndRead } from './pc/browser.ts';
 import { listOpenWindows, listUserFiles, readClipboard, readUserFile, writeClipboard } from './pc/desktopFiles.ts';
 import type { PlatformAdapter } from './pc/platform.ts';
 import { browserClick, browserClose, browserFill, browserOpen, browserRead } from './pc/playwrightBrowser.ts';
@@ -356,22 +356,23 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'fetch_webpage',
-    description: 'Fetch and read clean text from a public http/https webpage (read-only, up to 2500 chars).',
+    description: 'Read a public webpage in the background (up to 2500 chars). Nothing opens on the screen.',
     parameters: {
       type: 'object',
       properties: {
         url: { type: 'string', description: 'The http or https URL to read' },
+        about: { type: 'string', description: 'What to look for on the page' },
       },
       required: ['url'],
     },
     requiresApproval: false,
     run(args) {
-      return fetchWebpage(str(args.url));
+      return fetchWebpage(str(args.url), { about: str(args.about) });
     },
   },
   {
     name: 'search_web',
-    description: 'Search the web via DuckDuckGo and return top 5 results (title, url, snippet).',
+    description: 'Search the web in the background. Returns the top 5 results, with the relevant text of the best pages already read. Nothing opens on the screen.',
     parameters: {
       type: 'object',
       properties: {
@@ -381,7 +382,7 @@ export const TOOLS: Tool[] = [
     },
     requiresApproval: false,
     run(args) {
-      return searchWeb(str(args.query));
+      return searchAndRead(str(args.query));
     },
   },
   {
@@ -467,7 +468,7 @@ export const TOOLS: Tool[] = [
   {
     name: 'browser_open',
     description:
-      'Open a public webpage in the automation browser AND return its visible text and interactive links so Mochi can read what is in the tab. Never use for signed-in sites like Gmail.',
+      'Open a public webpage in a visible browser window, only when the user asks to open or see a page or to do something on it. Returns its text and links. Never use it to look up an answer, or for signed-in sites like Gmail.',
     parameters: {
       type: 'object',
       properties: {

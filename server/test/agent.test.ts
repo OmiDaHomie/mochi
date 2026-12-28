@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resumeApproval, runChat, MAX_TOOL_STEPS, type AgentEvent } from '../src/agent.ts';
+import { resumeApproval, runChat, visibleWindow, MAX_TOOL_STEPS, type AgentEvent, type ReplyTiming } from '../src/agent.ts';
 import { openDb, type StoredMessage } from '../src/db.ts';
 import type { ChatFn, ChatRequest } from '../src/ollama.ts';
 import { createReminder, deleteReminderByQuery, listReminders } from '../src/reminders.ts';
@@ -21,6 +21,49 @@ const FINAL = JSON.stringify({
   say: 'Booked a quiet table for two at 8pm.',
   cards: [{ type: 'summary', title: 'Booking', rows: [{ label: 'Time', value: '8pm' }] }],
   chips: ['Add to calendar', 'Find dessert'],
+});
+
+describe('reusing what the model has read', () => {
+  it('keeps the rules and earlier messages identical, with the clock only on the newest message', async () => {
+    const db = openDb(':memory:');
+    const { chat, calls } = mockChat([{ tool_calls: [call('list_reminders', {})] }, { content: 'None.' }, { content: 'Sure.' }]);
+    const first = await runChat({ db, chat }, { text: 'Any reminders?' }, () => {});
+    await runChat({ db, chat }, { text: 'Thanks', threadId: first.threadId }, () => {});
+    const [ask, afterTool, next] = calls.map((c) => c.messages);
+    expect(ask[0].content).not.toContain('[Now: 2');
+    expect(ask[0]).toEqual(next[0]);
+    expect(ask[1].content).toMatch(/^\[Now: .+\]\n\nAny reminders\?$/);
+    expect(afterTool.slice(0, 2)).toEqual(ask);
+    expect(next[1].content).toBe('Any reminders?');
+    expect(next.at(-1)!.content).toMatch(/^\[Now: .+\]\n\nThanks$/);
+  });
+
+  it('moves the visible window in steps and never shows more than 30 messages', () => {
+    const ids = (n: number) => visibleWindow(Array.from({ length: n }, (_, i) => i));
+    expect(ids(30)).toHaveLength(30);
+    for (let n = 31; n <= 40; n++) expect(ids(n)[0]).toBe(10);
+    for (let n = 1; n < 90; n++) {
+      expect(ids(n).at(-1)).toBe(n - 1);
+      expect(ids(n).length).toBeGreaterThanOrEqual(Math.min(n, 21));
+      expect(ids(n).length).toBeLessThanOrEqual(30);
+    }
+  });
+
+  it('reports waking up and timings, without message text', async () => {
+    const timings: ReplyTiming[] = [];
+    const events: AgentEvent[] = [];
+    const chat: ChatFn = async (req) => {
+      req.onWaking?.();
+      req.onStats?.({ loadMs: 1200 });
+      req.onStats?.({ tokensRead: 40, tokensReused: 4000 });
+      return { role: 'assistant', content: 'Secret tea.' };
+    };
+    await runChat({ db: openDb(':memory:'), chat, onReply: (t) => timings.push(t) }, { text: 'Tea?' }, (e) => events.push(e));
+    expect(events.filter((e) => e.event === 'status').map((e) => e.data)).toEqual([{ state: 'waking' }, { state: 'thinking' }]);
+    expect(timings).toEqual([
+      { firstWordMs: expect.any(Number), totalMs: expect.any(Number), loadMs: 1200, modelCalls: 1, tokensRead: 40, tokensReused: 4000 },
+    ]);
+  });
 });
 
 describe('agent loop', () => {
@@ -114,7 +157,35 @@ describe('agent loop', () => {
     const r = await runChat({ db, chat }, { text: 'loop' }, () => {});
     expect(r.status).toBe('complete');
     expect(calls.map((c) => c.tools)).toEqual([...Array(MAX_TOOL_STEPS).fill(true), false]);
+    // The model is told to answer, only on the last step.
+    expect(calls.map((c) => c.messages.at(-1)!.content.includes('no more tools'))).toEqual([...Array(MAX_TOOL_STEPS).fill(false), true]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM workspace_tasks').get()).toEqual({ n: MAX_TOOL_STEPS });
+  });
+
+  it.each([
+    ['only a tool call', ['<tool_', 'call>\n<function=browser_open>', '\n<parameter=url>'], '', "I couldn't finish that one. Could you ask it another way?"],
+    ['words before a tool call', ['She is ', 'solid.\n<', 'function=browser_open>', '<parameter=url>'], 'She is solid.', 'She is solid.'],
+    ['a normal "<"', ['5 <', ' 6, and I <', '3 tea <'], '5 < 6, and I <3 tea <', '5 < 6, and I <3 tea <'],
+  ])('never shows a tool call written as text: %s', async (_name, deltas, streamed, say) => {
+    const db = openDb(':memory:');
+    const events: AgentEvent[] = [];
+    const chat: ChatFn = async ({ onToken }) => {
+      for (const d of deltas) onToken?.(d);
+      return { role: 'assistant', content: deltas.join('') };
+    };
+    const r = await runChat({ db, chat }, { text: 'is she any good?' }, (e) => events.push(e));
+    expect(r).toMatchObject({ status: 'complete', reply: { say } });
+    const shown = events.filter((e) => e.event === 'say').map((e) => (e.data as { text: string }).text).join('');
+    expect(shown.trim()).toBe(streamed || say);
+  });
+
+  it('answers after two pages it could not read, instead of trying more', async () => {
+    const db = openDb(':memory:');
+    const open = { tool_calls: [call('browser_open', { url: 'https://paypal.com' })] };
+    const { chat, calls } = mockChat([open, open, { content: "I couldn't confirm that." }]);
+    const r = await runChat({ db, chat }, { text: 'is she any good? See https://paypal.com' }, () => {});
+    expect(r).toMatchObject({ status: 'complete', reply: { say: "I couldn't confirm that." } });
+    expect(calls.map((c) => c.tools)).toEqual([true, true, false]);
   });
 
   it('extracts say from JSON with stray trailing quote or truncation without leaking raw JSON', async () => {
