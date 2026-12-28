@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { listUserFiles, readUserFile, resolveSafeUserPath } from '../src/pc/desktopFiles.ts';
-import { botCheckError, readPageSnapshot, shouldAllowNavigation, validateBrowserUrl } from '../src/pc/playwrightBrowser.ts';
+import { botCheckError } from '../src/pc/browser.ts';
+import { readPageSnapshot, shouldAllowNavigation, validateBrowserUrl } from '../src/pc/playwrightBrowser.ts';
 
 describe('Desktop files scoping & Playwright browser guards', () => {
   const dirs: string[] = [];

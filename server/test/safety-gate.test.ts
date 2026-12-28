@@ -28,7 +28,7 @@ vi.mock('../src/pc/playwrightBrowser.ts', async (load) => ({
 vi.mock('../src/pc/browser.ts', async (load) => ({
   ...(await load<object>()),
   fetchWebpage: async (u: string) => (ran.push(`fetch ${u}`), { ok: true, text: 'See https://example.org/next for more' }),
-  searchWeb: async (q: string) => (ran.push(`search ${q}`), { ok: true, results: [{ url: 'https://example.com/a' }] }),
+  searchAndRead: async (q: string) => (ran.push(`search ${q}`), { ok: true, results: [{ url: 'https://example.com/a' }] }),
 }));
 vi.mock('../src/gmail.ts', async (load) => ({
   ...(await load<object>()),
@@ -203,14 +203,17 @@ describe('content the user did not write', () => {
     expect((await a.run()).status).toBe('paused');
   });
 
-  it('plain web research still flows: links from results open without asking', async () => {
+  it.each([
+    ['reads pages in the background to answer a question', 'is oolong any good?', 'fetch'],
+    ['opens a page when asked to', 'find a tea shop and open its site', 'browser open'],
+  ])('plain web research flows without asking: %s', async (_name, text, how) => {
     const a = agent([
       call('search_web', { query: 'tea' }),
       call('browser_open', { url: 'https://example.com/a' }),
       call('fetch_webpage', { url: 'https://example.com/a?leak=diet' }),
     ]);
-    expect((await a.run()).status).toBe('paused');
-    expect(ran).toEqual(['search tea', 'browser open https://example.com/a']);
+    expect((await a.run(text)).status).toBe('paused');
+    expect(ran).toEqual(['search tea', `${how} https://example.com/a`]);
   });
 
   it('a link the user typed opens without asking', async () => {

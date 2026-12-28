@@ -20,6 +20,24 @@ export const MAX_TOOL_STEPS = 6;
 /** After this many pages that can't be read, Mochi answers with what it has instead of trying more sites. */
 const MAX_UNREADABLE_PAGES = 2;
 const PAGE_TOOLS = new Set(['browser_open', 'fetch_webpage']);
+
+const RESULT_CHARS = 1500;
+/** What was just read on the web stays longer while Mochi answers from it. */
+const FRESH_READ_CHARS = 5500;
+const READ_TOOLS = new Set(['search_web', 'fetch_webpage']);
+
+const WANTS_TO_SEE =
+  /\b(?:open|browser|tabs?|web ?sites?|go to|visit|navigate|click|fill|log ?in|sign ?(?:in|up)|watch|play)\b|https?:\/\/|\bwww\./i;
+
+/**
+ * True when the model wants to open a page only to find an answer. Mochi then reads it in the background instead.
+ * It counts as that once Mochi has searched for this message, unless the message asks to open something.
+ */
+function onlyLookingUp(messages: StoredMessage[]): boolean {
+  const asked = messages.findLastIndex((m) => m.role === 'user');
+  if (asked < 0 || WANTS_TO_SEE.test(messages[asked].content)) return false;
+  return messages.slice(asked).some((m) => m.role === 'tool' && READ_TOOLS.has(m.tool_name ?? ''));
+}
 const HISTORY_WINDOW = 30;
 const WINDOW_STEP = 10;
 
@@ -125,7 +143,9 @@ STRICT RULES
 - NEVER repeat a phrase you already used in this conversation. Vary greetings and replies naturally to match what the user actually said.
 - NEVER call a tool during casual conversation or when the user just wants to chat. ONLY call a tool when the user explicitly asks you to perform an action, look something up, or save/delete something.
 - Never guess or invent URLs from memory. For any topic ("POE2 builds", news, guides), call search_web first to get real URLs.
-- For a follow-up question, answer from this conversation when it already covers it. Search only for what is missing, and answer from the search results when they are enough. Use browser_open on a real result only when you need details they don't have (it opens the page AND returns its text so you can read it). If a page can't be read, don't keep trying others: say what you found and what you couldn't check.
+- To answer a question, stay in the background: use what this conversation already covers, then search_web, which also reads the best pages for you. Use fetch_webpage if you need more from one of them. One search is usually enough.
+- Give the answer itself, not a list of pages. Only state facts, ranks and numbers the results contain, and say so when they don't settle it.
+- Use browser_open only when the user asks to open or see a page, or to do something on it.
 - Use pc_web_search when the user asks to Google or search something in Firefox/their browser. Use search_web only when you need to read results yourself.
 - To type into an open browser or app, call pc_focus_app first (or pc_inspect_ui + pc_click_element on the input box), then pc_type_text and pc_press_keys("{ENTER}").
 - Use pc_open_url only when opening a known signed-in site in the user's personal browser (e.g. Gmail, YouTube).
@@ -473,17 +493,21 @@ async function runSteps(
     if (extra && last >= 0) shown[last] = { ...shown[last], content: `${shown[last].content}\n\n${extra}` };
     return [{ role: 'system', content: systemPrompt(db) }, ...shown];
   };
-  const storedHistory = (): StoredMessage[] =>
-    visibleWindow(getMessages(db, threadId)).map((m) => {
+  const storedHistory = (): StoredMessage[] => {
+    const visible = visibleWindow(getMessages(db, threadId));
+    const newest = visible.findLastIndex((m) => m.role === 'user');
+    return visible.map((m, i) => {
       if (m.role === 'assistant' && m.content) {
         const parsed = tryParse(m.content);
         if (parsed) return { ...m, content: withoutToolText(parsed.say) };
       }
-      if (m.role === 'tool' && m.content.length > 1500) {
-        return { ...m, content: `${m.content.slice(0, 1500)}…` };
+      const max = i > newest && READ_TOOLS.has(m.tool_name ?? '') ? FRESH_READ_CHARS : RESULT_CHARS;
+      if (m.role === 'tool' && m.content.length > max) {
+        return { ...m, content: `${m.content.slice(0, max)}…` };
       }
       return m;
     });
+  };
 
   const emittedCards: Card[] = [];
   const emittedChips: string[] = [];
@@ -636,14 +660,18 @@ async function runTool(
 ): Promise<string | null> {
   const { db } = deps;
   const name = call.function?.name;
-  const args = call.function?.arguments ?? {};
-  const tool = findTool(name ?? '');
+  let args = call.function?.arguments ?? {};
+  let tool = findTool(name ?? '');
   if (!tool) {
     addMessage(db, threadId, { role: 'tool', tool_name: name, content: JSON.stringify({ error: `unknown tool ${name}` }) });
     return null;
   }
 
   const visible = visibleWindow(getMessages(db, threadId));
+  if (tool.name === 'browser_open' && onlyLookingUp(visible)) {
+    tool = findTool('fetch_webpage')!;
+    args = { url: args.url, about: visible.findLast((m) => m.role === 'user')?.content };
+  }
   const trustApproval = needsTrustApproval(tool.name, args, visible);
 
   let refused = false;

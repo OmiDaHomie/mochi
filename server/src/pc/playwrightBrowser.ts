@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, type BrowserContext, type Page } from 'playwright-core';
-import { isPrivateOrLocalIp } from './browser.ts';
+import { botCheckError, isPrivateOrLocalIp } from './browser.ts';
 import { getLiveConfig } from './overlayBus.ts';
 import { isBlockedUrl } from './safety.ts';
 
@@ -150,16 +150,6 @@ export async function readPageSnapshot(
     },
     { maxText: maxTextChars, maxLinks: maxInteractive },
   );
-}
-
-const BOT_CHECK_TITLE =
-  /^just a moment|not a bot\b|attention required.*cloudflare|verify(?:ing)? (?:that )?you are (?:a )?human|are you a robot|checking your browser/i;
-
-/** Says so when a site showed a bot check instead of its page, so the model doesn't take it for the page. */
-export function botCheckError(title: string): string | undefined {
-  return BOT_CHECK_TITLE.test(title.trim())
-    ? 'This site shows a bot check, so its page could not be read. Answer from what you already have, or tell the user you could not read it.'
-    : undefined;
 }
 
 export async function browserOpen(
