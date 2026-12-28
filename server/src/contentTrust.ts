@@ -45,7 +45,7 @@ export function isOutgoingTool(name: string): boolean {
 
 const URL_RE = /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s"'<>\\)\]]*)?/gi;
 
-function normalizeUrl(raw: string): string {
+export function normalizeUrl(raw: string): string {
   const trimmed = raw.trim().replace(/&amp;/gi, '&');
   try {
     const u = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
@@ -56,7 +56,7 @@ function normalizeUrl(raw: string): string {
   }
 }
 
-function urlsIn(text: string): Set<string> {
+export function urlsIn(text: string): Set<string> {
   const out = new Set<string>();
   for (const m of text.match(URL_RE) ?? []) out.add(normalizeUrl(m.replace(/[.,;:!?]+$/, '')));
   return out;

@@ -28,6 +28,8 @@ vi.mock('../src/pc/playwrightBrowser.ts', async (load) => ({
 vi.mock('../src/pc/browser.ts', async (load) => ({
   ...(await load<object>()),
   fetchWebpage: async (u: string) => (ran.push(`fetch ${u}`), { ok: true, text: 'See https://example.org/next for more' }),
+  // Used to check an address before it opens, which is not an action of the model.
+  searchWeb: async (q: string) => ({ ok: true, query: q, results: [{ title: 'T', url: 'https://example.com', snippet: '' }] }),
   searchAndRead: async (q: string) => (ran.push(`search ${q}`), { ok: true, results: [{ url: 'https://example.com/a' }] }),
 }));
 vi.mock('../src/gmail.ts', async (load) => ({
