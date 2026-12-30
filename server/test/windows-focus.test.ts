@@ -43,6 +43,41 @@ $f.Add_Shown({ $f.Activate(); $t.Focus(); [IO.File]::WriteAllText($env:T_FILE, '
     return () => readFileSync(file, 'utf8');
   };
 
+  /** What is on screen, for the message of a failed test. */
+  const screen = () =>
+    runPowerShell(`
+Add-Type @"
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class MochiTestFront {
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect r);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static string Tell() {
+    var h = GetForegroundWindow(); var s = new StringBuilder(64); Rect r; uint pid;
+    GetClassName(h, s, 64); GetWindowRect(h, out r); GetWindowThreadProcessId(h, out pid);
+    return "front pid " + pid + ", class " + s + ", style " + GetWindowLong(h, -16).ToString("X") + ", rect " + r.L + "," + r.T + "," + r.R + "," + r.B;
+  }
+}
+"@
+Add-Type -AssemblyName System.Windows.Forms
+[MochiTestFront]::Tell()
+'monitors ' + (([Windows.Forms.Screen]::AllScreens | ForEach-Object { $_.Bounds.ToString() }) -join ' ')
+Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -match 'notepad|powershell' } | ForEach-Object { "$($_.Id) $($_.ProcessName) $($_.MainWindowHandle)" }
+`).catch((e: Error) => e.message);
+  /** Runs a check, and adds what was on screen if it fails. */
+  const explained = async (check: () => Promise<void>) => {
+    try {
+      await check();
+    } catch (e) {
+      throw new Error(`${(e as Error).message}\nON SCREEN: ${await screen()}`, { cause: e });
+    }
+  };
+
   it('finds it, brings it forward, types there and nowhere else', { timeout: 120_000 }, async () => {
     const pc = createPlatformAdapter();
     const list = await window('Shopping list');
@@ -69,9 +104,11 @@ $f.Add_Shown({ $f.Activate(); $t.Focus(); [IO.File]::WriteAllText($env:T_FILE, '
 
   it('opens an app, brings it to the front, and says so when there is nothing to bring', { timeout: 90_000 }, async () => {
     const pc = createPlatformAdapter();
-    await expect(pc.focusApp('notepad')).rejects.toThrow("doesn't have a window open");
-    expect((await pc.openApp('notepad')).message).toBe('Opened Notepad.');
-    expect((await pc.focusApp('notepad')).message).toBe('Notepad is in front now.');
+    await explained(async () => {
+      await expect(pc.focusApp('notepad')).rejects.toThrow("doesn't have a window open");
+      expect((await pc.openApp('notepad')).message).toBe('Opened Notepad.');
+      expect((await pc.focusApp('notepad')).message).toBe('Notepad is in front now.');
+    });
     await pc.closeApp('notepad');
   });
 
@@ -86,12 +123,16 @@ $f = New-Object Windows.Forms.Form
 $f.FormBorderStyle = 'None'
 $f.StartPosition = 'Manual'
 $f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
-$f.Add_Shown({ $f.Activate(); [IO.File]::WriteAllText($env:T_FILE, '') })
+$f.Add_Shown({ [IO.File]::WriteAllText($env:T_FILE, $f.Handle.ToString()) })
 [Windows.Forms.Application]::Run($f)`;
     const game = spawn('powershell.exe', ['-NoProfile', '-Command', script], { env: { ...process.env, T_FILE: file }, stdio: 'ignore' });
     open.push(game);
-    await expect.poll(() => existsSync(file), { timeout: 30_000 }).toBe(true);
-    await expect.poll(() => gameInFront(runPowerShell), { timeout: 10_000 }).toBe('powershell');
+    await expect.poll(() => existsSync(file) && readFileSync(file, 'utf8'), { timeout: 30_000 }).toMatch(/^\d+$/);
+    // Windows doesn't let a program started in the background take the front, as a game started by a person does.
+    await explained(async () => {
+      expect(await createPlatformAdapter().focusWindow!(readFileSync(file, 'utf8'))).toBe(true);
+      await expect.poll(() => gameInFront(runPowerShell), { timeout: 10_000 }).toBe('powershell');
+    });
     game.kill();
   });
 });

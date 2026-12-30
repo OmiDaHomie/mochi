@@ -42,7 +42,8 @@ public class MochiFullScreen {
     var i = new Info();
     i.Size = Marshal.SizeOf(typeof(Info));
     if (!GetWindowRect(h, out r) || !GetMonitorInfo(MonitorFromWindow(h, 2), ref i)) return 0;
-    return r.L <= i.Monitor.L && r.T <= i.Monitor.T && r.R >= i.Monitor.R && r.B >= i.Monitor.B ? pid : 0;
+    // With display scaling, Windows rounds these, so allow a couple of pixels.
+    return r.L <= i.Monitor.L + 2 && r.T <= i.Monitor.T + 2 && r.R >= i.Monitor.R - 2 && r.B >= i.Monitor.B - 2 ? pid : 0;
   }
 }
 "@
