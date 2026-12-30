@@ -523,12 +523,15 @@ export default function App() {
           });
         }
       } catch (err) {
-        const errMsg =
-          err instanceof Error && err.name !== 'AbortError'
-            ? `Agent server error: ${err.message}`
-            : 'Generation stopped.';
+        const problem = err instanceof Error && err.name !== 'AbortError' ? err.message : null;
         updateThreadMessages(threadId, (prev) =>
-          prev.map((m) => (m.id === assistantId && !m.content ? { ...m, content: errMsg } : m))
+          prev.map((m) => {
+            if (m.id !== assistantId) return m;
+            // A reply that broke off keeps what it said, with the reason under it. A lost connection (TypeError)
+            // is left out, because Mochi carries on without it and the rest arrives with the next sync.
+            if (m.content) return problem && !(err instanceof TypeError) ? { ...m, content: `${m.content}\n\n${problem}` } : m;
+            return { ...m, content: problem ?? 'Generation stopped.' };
+          })
         );
       } finally {
         if (abortRef.current === controller) {

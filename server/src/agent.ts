@@ -609,10 +609,17 @@ async function runSteps(
             }
           : undefined,
     });
+    let problem = '';
     const msg = await request.catch((e: unknown) => {
-      if (signal?.aborted) return null;
-      throw e;
+      if (!signal?.aborted) problem = (e as Error).message;
+      return null;
     });
+    if (problem) {
+      // Part of the chat like any reply, so it stays there and reaches the phone and the voice too.
+      const said = streamedSay.trim();
+      emit({ event: 'say', data: { text: said ? `\n\n${problem}` : problem } });
+      return finish(deps, threadId, said ? `${said}\n\n${problem}` : problem, emit, { alreadyStreamed: true, emittedCards, emittedChips });
+    }
     if (!msg || signal?.aborted) return stopped(streamedSay);
     if (!inThink) show(filter.rest());
     const calls = msg.tool_calls ?? [];
