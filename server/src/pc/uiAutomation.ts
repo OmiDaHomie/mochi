@@ -75,8 +75,9 @@ function ensureUiaWorker(): boolean {
   );
   uiaWorker = child;
 
-  child.stdout?.on('data', (chunk: Buffer) => {
-    uiaStdoutBuf += chunk.toString('utf8');
+  // setEncoding keeps letters such as ș whole when they are split between two chunks.
+  child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+    uiaStdoutBuf += chunk;
     const lines = uiaStdoutBuf.split(/\r?\n/);
     uiaStdoutBuf = lines.pop() ?? '';
     for (const raw of lines) {

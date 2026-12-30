@@ -21,6 +21,8 @@ token.json
 # Runtime databases, logs & personal state
 *.db
 *.db-*
+*.db.broken-*
+server/backups/
 mochi-memory*.json
 server/logs/
 server/workspace/

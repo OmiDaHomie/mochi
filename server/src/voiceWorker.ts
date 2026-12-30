@@ -53,8 +53,9 @@ export function warmVoiceWorker(): boolean {
   });
   voiceWorker = child;
 
-  child.stdout?.on('data', (chunk: Buffer) => {
-    voiceStdoutBuf += chunk.toString('utf8');
+  // setEncoding keeps letters such as ș whole when they are split between two chunks.
+  child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+    voiceStdoutBuf += chunk;
     const lines = voiceStdoutBuf.split(/\r?\n/);
     voiceStdoutBuf = lines.pop() ?? '';
     for (const rawLine of lines) {
@@ -80,7 +81,8 @@ export function warmVoiceWorker(): boolean {
         try {
           const parsed = JSON.parse(line.slice('MOCHI_JSON:'.length)) as VoiceListenResult;
           const out = { ok: Boolean(parsed.ok), text: parsed.text, error: parsed.error };
-          console.log('[voice] Result:', out);
+          // Never what was said: this ends up in a log file.
+          console.log('[voice]', out.ok ? 'Heard something.' : `Nothing heard: ${out.error ?? 'no reason given'}`);
           pending.resolve(out);
         } catch {
           pending.resolve({ ok: false, error: 'Invalid transcript payload.' });

@@ -1,26 +1,14 @@
-import { execFile } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult, type WindowTarget } from './platform.ts';
+import { runPowerShell } from './psWorker.ts';
 import { getKillSignal, isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
 
-const execFileAsync = promisify(execFile);
-
 /** Runs a fixed PowerShell script with untrusted values passed ONLY via env vars (never interpolated). */
-async function runPs(script: string, extraEnv: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    {
-      timeout: 10_000,
-      signal: getKillSignal(), // the kill switch ends the script mid-run
-      windowsHide: true,
-      env: { ...process.env, ...extraEnv },
-    },
-  );
-  return stdout.trim();
+function runPs(script: string, env: Record<string, string> = {}, timeoutMs?: number): Promise<string> {
+  // The kill switch ends the script mid-run.
+  return runPowerShell(script, { env, timeoutMs, signal: getKillSignal() });
 }
 
 function normalizeSafeUrl(raw: string): string {
@@ -67,21 +55,29 @@ foreach ($c in $candidates) {
 }
 if ($found) {
   Start-Process -FilePath $found
-  exit 0
-}
-if (Get-Command $target -ErrorAction SilentlyContinue) {
+} elseif (Get-Command $target -ErrorAction SilentlyContinue) {
   Start-Process -FilePath $target
-  exit 0
-}
-$startApp = Get-StartApps | Where-Object { $_.Name -like "*$friendly*" -or $_.Name -like "*$target*" } | Select-Object -First 1
-if ($startApp) {
+} else {
+  $startApp = Get-StartApps | Where-Object { $_.Name -like "*$friendly*" -or $_.Name -like "*$target*" } | Select-Object -First 1
+  if (-not $startApp) { throw "I couldn't find $friendly on this PC." }
   Start-Process "shell:AppsFolder\\$($startApp.AppID)"
-  exit 0
+  $friendly = $startApp.Name
 }
-throw "Could not find installed application '$friendly'."
+# Starting an app isn't the same as it opening, so look for its window.
+for ($i = 0; $i -lt 24; $i++) {
+  Start-Sleep -Milliseconds 250
+  $window = Get-Process | Where-Object {
+    $_.MainWindowHandle -ne 0 -and ($_.ProcessName -eq $env:MOCHI_PROC -or $_.ProcessName -eq $target -or $_.MainWindowTitle -eq $friendly)
+  } | Select-Object -First 1
+  if ($window) { Write-Output 'seen'; return }
+}
+Write-Output 'unseen'
 `;
-    await runPs(script, { MOCHI_APP: spec.winLaunch, MOCHI_FRIENDLY: spec.friendly });
-    return { ok: true, resolved: spec.friendly, message: `Opened ${spec.friendly}.` };
+    const out = await runPs(script, { MOCHI_APP: spec.winLaunch, MOCHI_FRIENDLY: spec.friendly, MOCHI_PROC: spec.winProcess }, 20_000);
+    const message = out.endsWith('unseen')
+      ? `I started ${spec.friendly}, but I can't see its window yet.`
+      : `Opened ${spec.friendly}.`;
+    return { ok: true, resolved: spec.friendly, message };
   }
 
   async closeApp(name: string) {
@@ -99,13 +95,13 @@ $windowed = @($procs | Where-Object { $_.MainWindowHandle -ne 0 })
 if ($windowed.Count -eq 0) {
   $procs | Stop-Process -ErrorAction Stop
   Write-Output 'closed'
-  exit 0
+  return
 }
 $windowed | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 for ($i = 0; $i -lt 12; $i++) {
   Start-Sleep -Milliseconds 250
   $open = @($windowed | Where-Object { $_.Refresh(); -not $_.HasExited -and $_.MainWindowHandle -ne 0 })
-  if ($open.Count -eq 0) { Write-Output 'closed'; exit 0 }
+  if ($open.Count -eq 0) { Write-Output 'closed'; return }
 }
 Write-Output 'waiting'
 `;
@@ -118,22 +114,18 @@ Write-Output 'waiting'
 
   async focusApp(name: string) {
     const spec = resolveAppSpec(name);
+    // Store apps share one host process, so those are found by their exact title.
     const script = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class MochiWin {
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-}
-"@
-$p = Get-Process -Name $env:MOCHI_PROC -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if (-not $p) { throw "Window not found" }
-[MochiWin]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
-[MochiWin]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+$p = Get-Process | Where-Object {
+  $_.MainWindowHandle -ne 0 -and ($_.ProcessName -eq $env:MOCHI_PROC -or $_.MainWindowTitle -eq $env:MOCHI_FRIENDLY)
+} | Select-Object -First 1
+if ($p) { Write-Output $p.MainWindowHandle }
 `;
-    await runPs(script, { MOCHI_PROC: spec.winProcess });
-    return { ok: true, resolved: spec.friendly, message: `Focused ${spec.friendly}.` };
+    const handle = await runPs(script, { MOCHI_PROC: spec.winProcess, MOCHI_FRIENDLY: spec.friendly });
+    if (!handle) throw new Error(`${spec.friendly} doesn't have a window open.`);
+    // Tries for a moment, then checks which window is really in front.
+    if (!(await this.focusWindow(handle))) throw new Error(`Windows didn't let me bring ${spec.friendly} to the front.`);
+    return { ok: true, resolved: spec.friendly, message: `${spec.friendly} is in front now.` };
   }
 
   async openUrl(rawUrl: string) {
@@ -163,19 +155,20 @@ public class MochiFront {
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
-  // Top window first. Skips Mochi (the app, or a browser tab showing it), tool windows and hidden store apps.
+  // Top window first. Skips Mochi (the app, its overlay and Live bar, or a browser tab showing it), tool windows,
+  // hidden store apps, and windows that clicks go through or that can't be typed in.
   public static string Find(uint mochi) {
     string found = "";
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h) || IsIconic(h)) return true;
-      if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
+      if ((GetWindowLong(h, -20) & (0x80 | 0x20 | 0x08000000)) != 0) return true;
       int cloaked = 0;
       DwmGetWindowAttribute(h, 14, out cloaked, 4);
       if (cloaked != 0) return true;
       var s = new StringBuilder(512);
       GetWindowText(h, s, 512);
       string title = s.ToString();
-      if (title == "" || title == "Program Manager" || title == "Mochi" || title.StartsWith("Mochi - ")) return true;
+      if (title == "" || title == "Program Manager" || title == "Mochi" || title == "Mochi Overlay" || title == "Mochi Live" || title.StartsWith("Mochi - ")) return true;
       uint pid;
       GetWindowThreadProcessId(h, out pid);
       if (mochi != 0 && pid == mochi) return true;
@@ -186,7 +179,6 @@ public class MochiFront {
   }
 }
 "@
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $parts = [MochiFront]::Find([uint32]$env:MOCHI_PID).Split('|', 3)
 if ($parts.Count -eq 3) {
   $p = Get-Process -Id ([int]$parts[1]) -ErrorAction SilentlyContinue

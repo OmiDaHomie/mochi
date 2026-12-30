@@ -4,11 +4,11 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extractAndSaveMemories, runChat, type AgentEvent } from '../src/agent.ts';
-import { openDb, type StoredMessage } from '../src/db.ts';
+import { getMemory, openDb, type StoredMessage } from '../src/db.ts';
 import type { ChatFn } from '../src/ollama.ts';
 import { searchWeb } from '../src/pc/browser.ts';
 import { createReminder, processDueReminders } from '../src/reminders.ts';
-import { createApp } from '../src/server.ts';
+import { createApp, SPEAK_TIMEOUT_MS } from '../src/server.ts';
 
 const TOKEN = 'features-test-token';
 const auth = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
@@ -88,6 +88,30 @@ describe('flattened emit_card & auto memory extraction', () => {
     const memMap = Object.fromEntries(memRows.map((r) => [r.key, r.value]));
     expect(memMap.location).toContain('Lisbon');
     expect(extractAndSaveMemories(db, 'My favorite tea is matcha.')).toContain('favorite_tea');
+  });
+
+  it('keeps only the place or favorite, not the rest of the sentence', () => {
+    const learned = (text: string) => {
+      const fresh = openDb(':memory:');
+      extractAndSaveMemories(fresh, text);
+      return getMemory(fresh);
+    };
+    expect(learned('I live in Bucharest and I need a taxi for tomorrow morning')).toEqual(['location: Bucharest']);
+    expect(learned('I live in constant fear of exams')).toEqual([]);
+    expect(learned('I live in București, but I study in Cluj')).toEqual(['location: București']);
+    expect(learned('I live in Cluj-Napoca, Romania.')).toEqual(['location: Cluj-Napoca, Romania']);
+    expect(learned('I live in Trinidad and Tobago')).toEqual(['location: Trinidad and Tobago']);
+    expect(learned('I live in the Netherlands now')).toEqual(['location: the Netherlands']);
+    expect(learned('I live in St. Louis')).toEqual(['location: St. Louis']);
+    expect(learned('I live in Paris.')).toEqual(['location: Paris']);
+    expect(learned('I live in London, Maria lives in Rome')).toEqual(['location: London']);
+    expect(learned('My favorite color is blue and I want to paint the wall')).toEqual(['favorite_color: blue']);
+    expect(learned('My favorite band is Florence and the Machine')).toEqual(['favorite_band: Florence and the Machine']);
+  });
+
+  it('gives a long spoken reply time to finish', () => {
+    // The longest text is 1000 characters, and a slow voice says about 10 a second.
+    expect(SPEAK_TIMEOUT_MS).toBeGreaterThan(100_000);
   });
 });
 

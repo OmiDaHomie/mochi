@@ -47,6 +47,11 @@ const model = createServer(async (req, res) => {
   if (asked.includes('dentist')) return call('add_task', { title: 'Call the dentist', due: 'tomorrow' });
   if (asked.includes('note to Sam')) return call('request_approval', { action: 'Send a note', detail: 'Dear Sam, see you at six.' });
   if (asked.includes('two lines')) return say('First.', '\n\n', 'Second.');
+  if (asked.includes('crash')) {
+    line({ content: 'It starts well' });
+    res.write(`${JSON.stringify({ error: 'model runner has unexpectedly stopped' })}\n`);
+    return void res.end();
+  }
   if (asked.includes('story')) {
     const timer = setInterval(() => line({ content: 'and then ' }), 50);
     res.on('close', () => {
@@ -196,6 +201,15 @@ await step('the model picked in Settings is the one that answers', async () => {
   await send(page, 'Hello again');
   await page.getByText('Hello there.').nth(1).waitFor();
   assert.equal(modelsUsed.at(-1), 'second:4b');
+});
+
+await step('a reply that breaks off keeps its text and says why', async () => {
+  await tab(page, 'New chat');
+  await send(page, 'Please crash');
+  await page.getByText('stopped unexpectedly').waitFor();
+  await page.waitForTimeout(1500); // the chat syncs with the server after a reply
+  await page.getByText('It starts well').waitFor();
+  await page.getByText('stopped unexpectedly').waitFor();
 });
 
 await step('after a restart the model is remembered, and a missed reminder rings', async () => {
