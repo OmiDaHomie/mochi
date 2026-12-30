@@ -64,4 +64,12 @@ $f.Add_Shown({ $f.Activate(); $t.Focus(); [IO.File]::WriteAllText($env:T_FILE, '
     await writeClipboard('Întâlnire la ora șapte');
     expect((await readClipboard()).text).toBe('Întâlnire la ora șapte');
   });
+
+  it('opens an app, brings it to the front, and says so when there is nothing to bring', { timeout: 90_000 }, async () => {
+    const pc = createPlatformAdapter();
+    await expect(pc.focusApp('notepad')).rejects.toThrow("doesn't have a window open");
+    expect((await pc.openApp('notepad')).message).toBe('Opened Notepad.');
+    expect((await pc.focusApp('notepad')).message).toBe('Notepad is in front now.');
+    await pc.closeApp('notepad');
+  });
 });

@@ -153,7 +153,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **257** (`34` PWA + `206` server + `17` voice), plus **8** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **268** (`34` PWA + `217` server + `17` voice), plus **8** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 

@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import type { StoredMessage } from './db.ts';
 import { isCalendarConfigured } from './calendar.ts';
 import { isGmailConfigured } from './gmail.ts';
@@ -267,23 +270,81 @@ export async function warmOllama(ollamaUrl: string, model: string): Promise<void
   }).catch(() => {});
 }
 
-export function ollamaChat(ollamaUrl: string, currentModel: string | (() => string)): ChatFn {
-  return async ({ messages, tools, onToken, signal, onWaking, onStats }) => {
-    const model = typeof currentModel === 'string' ? currentModel : currentModel();
-    const activeTools = selectTools(tools);
+/** A problem with the model, worded for the person. */
+export class ModelError extends Error {
+  constructor(
+    message: string,
+    /** Nothing was wrong with the question, so asking again can work. */
+    readonly retry = false,
+    /** Ollama itself isn't running. */
+    readonly down = false,
+  ) {
+    super(message);
+  }
+}
 
-    if (isOpenAiCompatUrl(ollamaUrl)) {
-      return openAiChat(ollamaUrl, model, messages, activeTools, onToken, signal, { label: 'The model server', onStats });
-    }
+const OLLAMA_DOWN = "Ollama, the app that runs Mochi's AI model, isn't answering. Open Ollama and try again.";
+const MODEL_STOPPED = "Mochi's AI model stopped unexpectedly. Try again, and if it keeps happening, restart Ollama or choose a smaller model in Settings.";
+const START_WAIT_MS = 20_000;
+
+/** Starts Ollama on this PC and waits until it answers. False when it can't. */
+export async function startOllama(ollamaUrl: string): Promise<boolean> {
+  if (process.platform !== 'win32' || !/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(ollamaUrl)) return false;
+  const app = join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Ollama', 'ollama app.exe');
+  const [exe, args] = existsSync(app) ? [app, []] : ['ollama', ['serve']];
+  let missing = false;
+  const child = spawn(exe, args, { windowsHide: true, stdio: 'ignore', detached: true });
+  child.on('error', () => (missing = true));
+  child.unref();
+  for (const until = Date.now() + START_WAIT_MS; Date.now() < until && !missing; ) {
+    const up = await fetch(`${ollamaUrl}/api/version`, { signal: AbortSignal.timeout(1000) }).then((r) => r.ok, () => false);
+    if (up) return true;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+
+/** Ends a request when nothing has arrived for a while. A long answer that keeps coming is fine. */
+function stallTimer() {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const alive = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(), CHAT_TIMEOUT_MS);
+  };
+  alive();
+  return { signal: controller.signal, alive, end: () => clearTimeout(timer) };
+}
+
+/** Ollama's own error text, turned into something the person can act on. */
+function ollamaProblem(status: number, body: string, model: string): ModelError {
+  if (status === 404 || /not found/i.test(body)) {
+    return new ModelError(`The model "${model}" isn't installed. Choose another in Settings → Model, or run: ollama pull ${model}`);
+  }
+  if (/memory|vram/i.test(body)) {
+    return new ModelError(`There isn't enough free memory for "${model}". Close a game or other heavy app, or choose a smaller model in Settings.`);
+  }
+  if (status >= 500) return new ModelError(MODEL_STOPPED, true);
+  return new ModelError(`Ollama couldn't answer (${status}): ${body.slice(0, 200)}`);
+}
+
+export function ollamaChat(
+  ollamaUrl: string,
+  currentModel: string | (() => string),
+  start: (url: string) => Promise<boolean> = startOllama,
+): ChatFn {
+  const ask = async ({ messages, tools, onToken, signal, onWaking, onStats }: ChatRequest, model: string): Promise<StoredMessage> => {
+    const activeTools = selectTools(tools);
     if (onWaking) void isLoaded(ollamaUrl, model).then((loaded) => loaded || onWaking());
 
     const useStream = Boolean(onToken);
-    let res: Response;
+    const stall = stallTimer();
+    let connected = false;
     try {
-      res = await fetch(`${ollamaUrl}/api/chat`, {
+      const res = await fetch(`${ollamaUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        signal: chatSignal(signal),
+        signal: signal ? AbortSignal.any([signal, stall.signal]) : stall.signal,
         body: JSON.stringify({
           model,
           messages,
@@ -294,65 +355,103 @@ export function ollamaChat(ollamaUrl: string, currentModel: string | (() => stri
           ...(activeTools && activeTools.length > 0 ? { tools: activeTools } : {}),
         }),
       });
-    } catch (err) {
-      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-        throw new Error(`Ollama timed out after ${CHAT_TIMEOUT_MS / 1000}s.`);
+      connected = true;
+      if (!res.ok) throw ollamaProblem(res.status, await res.text(), model);
+
+      if (!useStream || !res.body) {
+        const data = (await res.json()) as { message?: StoredMessage };
+        if (!data.message) throw new ModelError(MODEL_STOPPED, true);
+        return { ...data.message, content: data.message.content ?? '' };
       }
-      throw err;
-    }
-    if (!res.ok) throw new Error(`Ollama ${res.status}: ${(await res.text()).slice(0, 300)}`);
 
-    if (!useStream || !res.body) {
-      const data = (await res.json()) as { message?: StoredMessage };
-      if (!data.message) throw new Error('Ollama returned no message');
-      return { ...data.message, content: data.message.content ?? '' };
-    }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let content = '';
+      let toolCalls: StoredMessage['tool_calls'] = undefined;
+      let suppressStream = false;
+      let finished = false;
 
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let content = '';
-    let toolCalls: StoredMessage['tool_calls'] = undefined;
-    let suppressStream = false;
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+      const readLine = (line: string) => {
+        if (!line.trim()) return;
+        let chunk: { message?: StoredMessage; error?: string; done?: boolean; load_duration?: number; prompt_eval_count?: number };
         try {
-          const chunk = JSON.parse(trimmed) as {
-            message?: StoredMessage;
-            done?: boolean;
-            load_duration?: number;
-            prompt_eval_count?: number;
-          };
-          if (chunk.done) {
-            onStats?.({ loadMs: Math.round((chunk.load_duration ?? 0) / 1e6), tokensRead: chunk.prompt_eval_count });
-          }
-          if (chunk.message?.tool_calls?.length) {
-            toolCalls = [...(toolCalls ?? []), ...chunk.message.tool_calls];
-          }
-          const delta = chunk.message?.content ?? '';
-          if (delta) {
-            content += delta;
-            if (!suppressStream && content.trimStart().startsWith('{')) {
-              suppressStream = true;
-            }
-            if (!suppressStream) {
-              onToken?.(delta);
-            }
-          }
+          chunk = JSON.parse(line);
         } catch {
-          // ignore partial NDJSON line
+          return; // A cut-off line. `finished` below catches an answer that never ended.
         }
+        // After it has started answering, Ollama reports a crash here and not in the status.
+        if (chunk.error) throw ollamaProblem(500, chunk.error, model);
+        if (chunk.done) {
+          finished = true;
+          onStats?.({ loadMs: Math.round((chunk.load_duration ?? 0) / 1e6), tokensRead: chunk.prompt_eval_count });
+        }
+        if (chunk.message?.tool_calls?.length) {
+          toolCalls = [...(toolCalls ?? []), ...chunk.message.tool_calls];
+        }
+        const delta = chunk.message?.content ?? '';
+        if (!delta) return;
+        content += delta;
+        if (!suppressStream && content.trimStart().startsWith('{')) suppressStream = true;
+        if (!suppressStream) onToken?.(delta);
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        stall.alive();
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) readLine(line);
       }
+      readLine(buffer);
+      if (!finished) throw new ModelError(MODEL_STOPPED, true);
+      return { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) };
+    } catch (err) {
+      if (err instanceof ModelError || signal?.aborted) throw err;
+      if (stall.signal.aborted) {
+        throw new ModelError(`Mochi's AI model has been silent for ${Math.round(CHAT_TIMEOUT_MS / 1000)} seconds, so I stopped waiting. A smaller model in Settings answers faster.`);
+      }
+      throw connected ? new ModelError(MODEL_STOPPED, true) : new ModelError(OLLAMA_DOWN, true, true);
+    } finally {
+      stall.end();
     }
-    return { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) };
+  };
+
+  return async (req) => {
+    const model = typeof currentModel === 'string' ? currentModel : currentModel();
+    if (isOpenAiCompatUrl(ollamaUrl)) {
+      return openAiChat(ollamaUrl, model, req.messages, selectTools(req.tools), req.onToken, req.signal, {
+        label: 'The model server',
+        onStats: req.onStats,
+      });
+    }
+    let shown = false;
+    const { onToken } = req;
+    const first: ChatRequest = {
+      ...req,
+      ...(onToken
+        ? {
+            onToken: (delta: string) => {
+              shown = true;
+              onToken(delta);
+            },
+          }
+        : {}),
+    };
+    try {
+      return await ask(first, model);
+    } catch (err) {
+      // Once part of an answer is on screen, a second try would write it twice.
+      if (!(err instanceof ModelError) || !err.retry || shown || req.signal?.aborted) throw err;
+      if (err.down) {
+        req.onWaking?.();
+        if (!(await start(ollamaUrl))) throw err;
+      }
+      req.signal?.throwIfAborted();
+      return ask(req, model);
+    }
   };
 }
 

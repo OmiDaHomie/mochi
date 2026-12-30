@@ -6,9 +6,9 @@ import { runPowerShell } from './psWorker.ts';
 import { getKillSignal, isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
 
 /** Runs a fixed PowerShell script with untrusted values passed ONLY via env vars (never interpolated). */
-function runPs(script: string, env: Record<string, string> = {}): Promise<string> {
+function runPs(script: string, env: Record<string, string> = {}, timeoutMs?: number): Promise<string> {
   // The kill switch ends the script mid-run.
-  return runPowerShell(script, { env, signal: getKillSignal() });
+  return runPowerShell(script, { env, timeoutMs, signal: getKillSignal() });
 }
 
 function normalizeSafeUrl(raw: string): string {
@@ -55,21 +55,29 @@ foreach ($c in $candidates) {
 }
 if ($found) {
   Start-Process -FilePath $found
-  return
-}
-if (Get-Command $target -ErrorAction SilentlyContinue) {
+} elseif (Get-Command $target -ErrorAction SilentlyContinue) {
   Start-Process -FilePath $target
-  return
-}
-$startApp = Get-StartApps | Where-Object { $_.Name -like "*$friendly*" -or $_.Name -like "*$target*" } | Select-Object -First 1
-if ($startApp) {
+} else {
+  $startApp = Get-StartApps | Where-Object { $_.Name -like "*$friendly*" -or $_.Name -like "*$target*" } | Select-Object -First 1
+  if (-not $startApp) { throw "I couldn't find $friendly on this PC." }
   Start-Process "shell:AppsFolder\\$($startApp.AppID)"
-  return
+  $friendly = $startApp.Name
 }
-throw "Could not find installed application '$friendly'."
+# Starting an app isn't the same as it opening, so look for its window.
+for ($i = 0; $i -lt 24; $i++) {
+  Start-Sleep -Milliseconds 250
+  $window = Get-Process | Where-Object {
+    $_.MainWindowHandle -ne 0 -and ($_.ProcessName -eq $env:MOCHI_PROC -or $_.ProcessName -eq $target -or $_.MainWindowTitle -eq $friendly)
+  } | Select-Object -First 1
+  if ($window) { Write-Output 'seen'; return }
+}
+Write-Output 'unseen'
 `;
-    await runPs(script, { MOCHI_APP: spec.winLaunch, MOCHI_FRIENDLY: spec.friendly });
-    return { ok: true, resolved: spec.friendly, message: `Opened ${spec.friendly}.` };
+    const out = await runPs(script, { MOCHI_APP: spec.winLaunch, MOCHI_FRIENDLY: spec.friendly, MOCHI_PROC: spec.winProcess }, 20_000);
+    const message = out.endsWith('unseen')
+      ? `I started ${spec.friendly}, but I can't see its window yet.`
+      : `Opened ${spec.friendly}.`;
+    return { ok: true, resolved: spec.friendly, message };
   }
 
   async closeApp(name: string) {
@@ -106,22 +114,18 @@ Write-Output 'waiting'
 
   async focusApp(name: string) {
     const spec = resolveAppSpec(name);
+    // Store apps share one host process, so those are found by their exact title.
     const script = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class MochiWin {
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-}
-"@
-$p = Get-Process -Name $env:MOCHI_PROC -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if (-not $p) { throw "Window not found" }
-[MochiWin]::ShowWindow($p.MainWindowHandle, 9) | Out-Null
-[MochiWin]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
+$p = Get-Process | Where-Object {
+  $_.MainWindowHandle -ne 0 -and ($_.ProcessName -eq $env:MOCHI_PROC -or $_.MainWindowTitle -eq $env:MOCHI_FRIENDLY)
+} | Select-Object -First 1
+if ($p) { Write-Output $p.MainWindowHandle }
 `;
-    await runPs(script, { MOCHI_PROC: spec.winProcess });
-    return { ok: true, resolved: spec.friendly, message: `Focused ${spec.friendly}.` };
+    const handle = await runPs(script, { MOCHI_PROC: spec.winProcess, MOCHI_FRIENDLY: spec.friendly });
+    if (!handle) throw new Error(`${spec.friendly} doesn't have a window open.`);
+    // Tries for a moment, then checks which window is really in front.
+    if (!(await this.focusWindow(handle))) throw new Error(`Windows didn't let me bring ${spec.friendly} to the front.`);
+    return { ok: true, resolved: spec.friendly, message: `${spec.friendly} is in front now.` };
   }
 
   async openUrl(rawUrl: string) {

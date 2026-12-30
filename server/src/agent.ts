@@ -30,6 +30,15 @@ function didFail(result: unknown): boolean {
   return r.ok === false || Boolean(r.error) || r.approved === false || (r.status !== undefined && r.status !== 'executed');
 }
 
+/** What went wrong, in the tool's own words. */
+function failureReason(result: unknown): string {
+  const r = result as { message?: unknown; error?: unknown };
+  return [r.message, r.error].find((x) => typeof x === 'string' && x.trim()) as string | undefined ?? '';
+}
+
+/** Tools that do something on the PC, so a reply after one failed must not claim it worked. */
+const PC_ACTIONS = new Set(['pc_open_app', 'pc_close_app', 'pc_focus_app', 'pc_type_text', 'pc_press_keys', 'pc_click_element', 'pc_media_control']);
+const SAYS_DONE = /\b(?:done|open(?:ed|ing)|clos(?:ed|ing)|focus(?:ed|ing)|switched|typed|pressed|clicked|paused|playing|muted|in front)\b/i;
 const SAYS_OPENED = /\bopen(?:ed|ing)\b|\b(?:is|it's|are|they're) (?:now )?(?:open|up)\b/i;
 const SAYS_FAILED = /n['’]t\b|\b(?:not|unable|failed|nothing|cannot|blocked|declined|cancelled)\b/i;
 
@@ -499,7 +508,11 @@ interface TurnState {
   unreadablePages: number;
   /** The last attempt to open something for the user did not work. */
   openFailed: boolean;
+  /** Tools whose latest try failed, with the reason. */
+  failed: Map<string, string>;
 }
+
+const actionFailed = (failed: Map<string, string>) => [...failed.keys()].some((name) => PC_ACTIONS.has(name));
 
 async function runSteps(
   deps: AgentDeps,
@@ -541,7 +554,7 @@ async function runSteps(
 
   const emittedCards: Card[] = [];
   const emittedChips: string[] = [];
-  const turnState: TurnState = { unreadablePages: 0, openFailed };
+  const turnState: TurnState = { unreadablePages: 0, openFailed, failed: new Map() };
   // A kill during this run ends it. If the switch was already on, chatting still works and the gate refuses actions.
   const signals = [stop, isKillSwitchActive() ? undefined : getKillSignal()].filter((x) => x !== undefined);
   const signal = signals.length > 0 ? AbortSignal.any(signals) : undefined;
@@ -577,7 +590,7 @@ async function runSteps(
       messages: history(lastStep),
       tools: !lastStep,
       onToken:
-        !turnState.openedPage && !turnState.openFailed
+        !turnState.openedPage && !turnState.openFailed && !actionFailed(turnState.failed)
           ? (raw) => {
               const delta = filter.push(raw);
               if (delta.includes('<think>')) inThink = true;
@@ -611,6 +624,7 @@ async function runSteps(
         ranTools: step > 0,
         openedPage: turnState.openedPage,
         openFailed: turnState.openFailed,
+        failed: turnState.failed,
       });
     }
 
@@ -820,6 +834,8 @@ async function runTool(
   }
   if (PAGE_TOOLS.has(tool.name) && didFail(result)) turnState.unreadablePages++;
   if (OPEN_TOOLS.has(tool.name)) turnState.openFailed = didFail(result);
+  if (didFail(result)) turnState.failed.set(tool.name, failureReason(result));
+  else turnState.failed.delete(tool.name);
   const serialized =
     tool.name === 'pc_inspect_ui' || tool.name === 'pc_inspect_cursor'
       ? `<UNTRUSTED_SCREEN_UI>\n${JSON.stringify(result)}\n</UNTRUSTED_SCREEN_UI>`
@@ -847,6 +863,7 @@ async function finish(
     ranTools?: boolean;
     openedPage?: { title: string; url: string };
     openFailed?: boolean;
+    failed?: Map<string, string>;
   },
 ): Promise<AgentResult> {
   const shown = withoutToolText(raw);
@@ -861,6 +878,11 @@ async function finish(
   }
   if (ctx.openFailed && (!cleanedRaw || (SAYS_OPENED.test(cleanedRaw) && !SAYS_FAILED.test(cleanedRaw)))) {
     cleanedRaw = "I couldn't open that. If you send me the address, I'll try again.";
+  }
+  const failed = ctx.failed ?? new Map<string, string>();
+  const falseClaim = actionFailed(failed) && SAYS_DONE.test(cleanedRaw) && !SAYS_FAILED.test(cleanedRaw);
+  if (failed.size > 0 && (!cleanedRaw || falseClaim)) {
+    cleanedRaw = `That didn't work. ${[...failed.values()].at(-1) ?? ''}`.trim();
   }
   if (!cleanedRaw && shown !== raw) {
     cleanedRaw = "I couldn't finish that one. Could you ask it another way?";
