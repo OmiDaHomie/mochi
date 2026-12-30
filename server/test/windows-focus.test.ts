@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +78,27 @@ Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -matc
     }
   };
 
+  /** Exactly what the inspection script prints and complains about, and everything Windows says is in the window. */
+  const rawInspect = (handle: string) => {
+    const worker = join(import.meta.dirname, '../src/pc/uia-worker.ps1');
+    const ps = (args: string[], input?: string) => {
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...args], { input, encoding: 'utf8', timeout: 30_000 });
+      return `${r.stdout}\nERR ${r.stderr}`;
+    };
+    const all = `
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+function Tell($label) {
+  $r = [Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]${handle})
+  $label
+  $r.FindAll('Subtree', [Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $c = $_.Current; "$($c.ControlType.ProgrammaticName) class=$($c.ClassName) name=$($c.Name) off=$($c.IsOffscreen) $($c.BoundingRectangle)" }
+}
+Tell 'BEFORE'
+$h = [Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+[Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($h.GetName())
+Tell 'AFTER'`;
+    return `${ps(['-File', worker], `inspect ${handle}\nquit\n`)}\nWINDOWS: ${ps(['-Command', all])}`;
+  };
+
   it('finds it, brings it forward, types there and nowhere else', { timeout: 120_000 }, async () => {
     const pc = createPlatformAdapter();
     const list = await window('Shopping list');
@@ -89,7 +110,9 @@ Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -matc
     const target = await pc.typingTarget!();
     expect(target?.title).toBe('Shopping list');
     const seen = await inspectActiveWindow(target!.handle);
-    expect(seen.elements.map((e) => e.name)).toContain('Șterge fișierul');
+    if (!seen.elements.some((e) => e.name === 'Șterge fișierul')) {
+      throw new Error(`Button not seen.\nMOCHI: ${JSON.stringify(seen)}\nWORKER: ${rawInspect(target!.handle)}`);
+    }
     expect(await pc.focusWindow!(target!.handle)).toBe(true);
     await pc.typeText('milk');
     await expect.poll(list, { timeout: 5000 }).toBe('milk');

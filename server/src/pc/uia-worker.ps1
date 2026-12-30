@@ -27,36 +27,31 @@ $conds = $types | ForEach-Object {
 }
 $orCond = New-Object System.Windows.Automation.OrCondition($conds)
 
-function Invoke-Inspect([long]$handle = 0) {
-  $hwnd = if ($handle -ne 0) { [IntPtr]$handle } else { [MochiUiaWin]::GetForegroundWindow() }
-  if ($hwnd -eq [IntPtr]::Zero) {
-    return '{"ok":false,"elements":[],"error":"No active window"}'
+$script:items = New-Object System.Collections.ArrayList
+$script:classicControls = $false
+
+# Without its own helper assembly, PowerShell sees the buttons of many classic programs as nameless panes.
+# Loaded only when a window seems empty, because newer programs don't need it. True when it is new.
+function Enable-ClassicControls {
+  if ($script:classicControls) { return $false }
+  $script:classicControls = $true
+  try {
+    $helper = [System.Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+    [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($helper.GetName())
+    return $true
+  } catch {
+    return $false
   }
-  [uint32]$wpid = 0
-  [MochiUiaWin]::GetWindowThreadProcessId($hwnd, [ref]$wpid) | Out-Null
-  $proc = Get-Process -Id $wpid -ErrorAction SilentlyContinue
-  $appName = if ($proc) { $proc.ProcessName } else { "" }
-  $winTitle = if ($proc) { $proc.MainWindowTitle } else { "" }
+}
 
-  $elevated = $false
-  if ($proc) {
-    try {
-      $null = $proc.Handle
-    } catch {
-      $elevated = $true
-    }
-  }
-
-  $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
-  if (-not $winTitle -and $root) { $winTitle = $root.Current.Name }
-
+function Read-Elements($root) {
   $found = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $orCond)
-  $items = New-Object System.Collections.ArrayList
+  $script:items = New-Object System.Collections.ArrayList
   $script:lastElements = @{}
   $idx = 1
 
   foreach ($el in $found) {
-    if ($items.Count -ge 40) { break }
+    if ($script:items.Count -ge 40) { break }
     $cur = $el.Current
     if ($cur.IsOffscreen -or $cur.IsPassword) { continue }
     $name = ($cur.Name -replace '\s+', ' ').Trim()
@@ -91,8 +86,37 @@ function Invoke-Inspect([long]$handle = 0) {
       $obj | Add-Member -NotePropertyName value -NotePropertyValue $val
     }
     $script:lastElements[$idx] = $el
-    [void]$items.Add($obj)
+    [void]$script:items.Add($obj)
     $idx++
+  }
+}
+
+function Invoke-Inspect([long]$handle = 0) {
+  $hwnd = if ($handle -ne 0) { [IntPtr]$handle } else { [MochiUiaWin]::GetForegroundWindow() }
+  if ($hwnd -eq [IntPtr]::Zero) {
+    return '{"ok":false,"elements":[],"error":"No active window"}'
+  }
+  [uint32]$wpid = 0
+  [MochiUiaWin]::GetWindowThreadProcessId($hwnd, [ref]$wpid) | Out-Null
+  $proc = Get-Process -Id $wpid -ErrorAction SilentlyContinue
+  $appName = if ($proc) { $proc.ProcessName } else { "" }
+  $winTitle = if ($proc) { $proc.MainWindowTitle } else { "" }
+
+  $elevated = $false
+  if ($proc) {
+    try {
+      $null = $proc.Handle
+    } catch {
+      $elevated = $true
+    }
+  }
+
+  $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  if (-not $winTitle -and $root) { $winTitle = $root.Current.Name }
+
+  Read-Elements $root
+  if ($script:items.Count -eq 0 -and (Enable-ClassicControls)) {
+    Read-Elements ([System.Windows.Automation.AutomationElement]::FromHandle($hwnd))
   }
 
   $out = [PSCustomObject]@{
@@ -101,7 +125,7 @@ function Invoke-Inspect([long]$handle = 0) {
     app = $appName
     title = $winTitle
     elevated = $elevated
-    elements = $items
+    elements = $script:items.ToArray()
   }
   return ($out | ConvertTo-Json -Compress -Depth 4)
 }
