@@ -1,3 +1,5 @@
+# Without this, window and button names lose accented letters.
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
 Add-Type @"
 using System;

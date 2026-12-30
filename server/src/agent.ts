@@ -238,6 +238,12 @@ function tryParse(raw: string): MuseReply | null {
   return null;
 }
 
+/** A place name after "I live in": capitalised words, so "I live in constant fear" isn't one. */
+const PLACE = String.raw`(?:the )?(?!I\b)\p{Lu}[\p{L}\p{M}'’-]*\.?(?:(?: (?:and|de|del|of|on|upon|la|the))* (?!I\b)\p{Lu}[\p{L}\p{M}'’-]*)*`;
+const LIVES_IN = new RegExp(String.raw`\b(?:[Ii] live in|I LIVE IN) (${PLACE}(?:, ${PLACE}(?=\s*(?:[.!?,;\n]|$|and |but )))?)`, 'u');
+/** Where a sentence moves on to something else: "blue and I want to paint the wall". */
+const NEW_CLAUSE = /\s*(?:,|\b(?:and|but|so|because|since|though)\b)\s+(?:and |but |so )?(?:i|i['’]m|i['’]d|we|my|can|could|please)\b.*$/i;
+
 export function extractAndSaveMemories(db: Db, text: string): string[] {
   const saved: string[] = [];
   const upsert = (key: string, value: string) => {
@@ -251,10 +257,10 @@ export function extractAndSaveMemories(db: Db, text: string): string[] {
   };
 
   const favMatch = text.match(/\bmy favorite ([a-z0-9 ]{2,25}) is ([^.!?\n]{2,60})/i);
-  if (favMatch) upsert(`favorite_${favMatch[1]}`, favMatch[2]);
+  if (favMatch) upsert(`favorite_${favMatch[1]}`, favMatch[2].replace(NEW_CLAUSE, ''));
 
-  const liveMatch = text.match(/\bI live in ([^.!?\n]{2,50})/i);
-  if (liveMatch) upsert('location', liveMatch[1]);
+  const liveMatch = text.match(LIVES_IN);
+  if (liveMatch) upsert('location', liveMatch[1].replace(/\.$/, ''));
 
   const dietMatch = text.match(/\bI am (?:a |an )?(vegetarian|vegan|pescatarian|gluten[- ]free|lactose[- ]intolerant)\b/i);
   if (dietMatch) upsert('diet', dietMatch[1].toLowerCase());

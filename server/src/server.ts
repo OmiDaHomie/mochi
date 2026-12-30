@@ -55,6 +55,8 @@ import { homeNetworkAddresses, type PhoneAccess } from './phoneAccess.ts';
 import { createUpdater, type Updater } from './updater.ts';
 import { isVoiceRecording, startManualVoiceRecording, stopManualVoiceRecording } from './voiceWorker.ts';
 
+/** 1000 characters take about a minute to say. This only ends a voice that hangs. */
+export const SPEAK_TIMEOUT_MS = 180_000;
 const MAX_BODY = 25 * 1024 * 1024; // base64 photos
 
 const MIME_TYPES: Record<string, string> = {
@@ -373,7 +375,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
           '-Command',
           'Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak($env:MOCHI_SPEAK_TEXT)',
         ],
-        { env: { ...process.env, MOCHI_SPEAK_TEXT: text }, timeout: 15000, windowsHide: true },
+        { env: { ...process.env, MOCHI_SPEAK_TEXT: text }, timeout: SPEAK_TIMEOUT_MS, windowsHide: true },
         () => {
           if (live.activeTtsCancel === cancelFn) live.activeTtsCancel = null;
         },

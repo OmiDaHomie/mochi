@@ -53,8 +53,9 @@ export function warmVoiceWorker(): boolean {
   });
   voiceWorker = child;
 
-  child.stdout?.on('data', (chunk: Buffer) => {
-    voiceStdoutBuf += chunk.toString('utf8');
+  // setEncoding keeps letters such as ș whole when they are split between two chunks.
+  child.stdout?.setEncoding('utf8').on('data', (chunk: string) => {
+    voiceStdoutBuf += chunk;
     const lines = voiceStdoutBuf.split(/\r?\n/);
     voiceStdoutBuf = lines.pop() ?? '';
     for (const rawLine of lines) {

@@ -3,6 +3,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readClipboard, writeClipboard } from '../src/pc/desktopFiles.ts';
+import { inspectActiveWindow } from '../src/pc/uiAutomation.ts';
 import { createPlatformAdapter } from '../src/pc/windows.ts';
 
 /** Real windows on a real desktop, so this only runs on Windows. CI has one. */
@@ -22,11 +24,15 @@ $t = New-Object Windows.Forms.TextBox
 $t.Dock = 'Fill'
 $t.Add_TextChanged({ [IO.File]::WriteAllText($env:T_FILE, $t.Text) })
 $f.Controls.Add($t)
+$b = New-Object Windows.Forms.Button
+$b.Text = $env:T_BUTTON
+$b.Dock = 'Bottom'
+$f.Controls.Add($b)
 $f.Add_Shown({ $f.Activate(); $t.Focus(); [IO.File]::WriteAllText($env:T_FILE, '') })
 [Windows.Forms.Application]::Run($f)`;
     open.push(
       spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-        env: { ...process.env, T_TITLE: title, T_FILE: file },
+        env: { ...process.env, T_TITLE: title, T_FILE: file, T_BUTTON: 'Șterge fișierul' },
         windowsHide: false,
         stdio: 'ignore',
       }),
@@ -42,6 +48,8 @@ $f.Add_Shown({ $f.Activate(); $t.Focus(); [IO.File]::WriteAllText($env:T_FILE, '
 
     const target = await pc.typingTarget!();
     expect(target?.title).toBe('Shopping list');
+    const seen = await inspectActiveWindow(target!.handle);
+    expect(seen.elements.map((e) => e.name)).toContain('Șterge fișierul');
     expect(await pc.focusWindow!(target!.handle)).toBe(true);
     await pc.typeText('milk');
     await expect.poll(list, { timeout: 5000 }).toBe('milk');
@@ -50,5 +58,10 @@ $f.Add_Shown({ $f.Activate(); $t.Focus(); [IO.File]::WriteAllText($env:T_FILE, '
     open[0].kill();
     await new Promise((r) => open[0].once('exit', r));
     expect(await pc.focusWindow!(target!.handle)).toBe(false);
+  });
+
+  it('copies text with accents and gets the same text back', { timeout: 60_000 }, async () => {
+    await writeClipboard('Întâlnire la ora șapte');
+    expect((await readClipboard()).text).toBe('Întâlnire la ora șapte');
   });
 });

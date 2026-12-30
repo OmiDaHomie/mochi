@@ -1,26 +1,14 @@
-import { execFile } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult, type WindowTarget } from './platform.ts';
+import { runPowerShell } from './psWorker.ts';
 import { getKillSignal, isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
 
-const execFileAsync = promisify(execFile);
-
 /** Runs a fixed PowerShell script with untrusted values passed ONLY via env vars (never interpolated). */
-async function runPs(script: string, extraEnv: Record<string, string> = {}): Promise<string> {
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    {
-      timeout: 10_000,
-      signal: getKillSignal(), // the kill switch ends the script mid-run
-      windowsHide: true,
-      env: { ...process.env, ...extraEnv },
-    },
-  );
-  return stdout.trim();
+function runPs(script: string, env: Record<string, string> = {}): Promise<string> {
+  // The kill switch ends the script mid-run.
+  return runPowerShell(script, { env, signal: getKillSignal() });
 }
 
 function normalizeSafeUrl(raw: string): string {
@@ -67,16 +55,16 @@ foreach ($c in $candidates) {
 }
 if ($found) {
   Start-Process -FilePath $found
-  exit 0
+  return
 }
 if (Get-Command $target -ErrorAction SilentlyContinue) {
   Start-Process -FilePath $target
-  exit 0
+  return
 }
 $startApp = Get-StartApps | Where-Object { $_.Name -like "*$friendly*" -or $_.Name -like "*$target*" } | Select-Object -First 1
 if ($startApp) {
   Start-Process "shell:AppsFolder\\$($startApp.AppID)"
-  exit 0
+  return
 }
 throw "Could not find installed application '$friendly'."
 `;
@@ -99,13 +87,13 @@ $windowed = @($procs | Where-Object { $_.MainWindowHandle -ne 0 })
 if ($windowed.Count -eq 0) {
   $procs | Stop-Process -ErrorAction Stop
   Write-Output 'closed'
-  exit 0
+  return
 }
 $windowed | ForEach-Object { $_.CloseMainWindow() | Out-Null }
 for ($i = 0; $i -lt 12; $i++) {
   Start-Sleep -Milliseconds 250
   $open = @($windowed | Where-Object { $_.Refresh(); -not $_.HasExited -and $_.MainWindowHandle -ne 0 })
-  if ($open.Count -eq 0) { Write-Output 'closed'; exit 0 }
+  if ($open.Count -eq 0) { Write-Output 'closed'; return }
 }
 Write-Output 'waiting'
 `;
@@ -186,7 +174,6 @@ public class MochiFront {
   }
 }
 "@
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $parts = [MochiFront]::Find([uint32]$env:MOCHI_PID).Split('|', 3)
 if ($parts.Count -eq 3) {
   $p = Get-Process -Id ([int]$parts[1]) -ErrorAction SilentlyContinue

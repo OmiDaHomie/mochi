@@ -1,11 +1,8 @@
-import { execFile } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import { basename, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { runPowerShell } from './psWorker.ts';
 import { isBlockedTarget } from './safety.ts';
-
-const execFileAsync = promisify(execFile);
 
 const BLOCKED_FILENAME_RE =
   /^(?:\.env(?:\..+)?|\.device-token|credentials\.json|token\.json|id_rsa.*|id_ed25519.*|.*\.pem|.*\.key|.*\.pfx|.*\.kdbx)$/i;
@@ -104,11 +101,7 @@ export async function listOpenWindows(): Promise<{ ok: boolean; windows: Array<{
   if (process.platform !== 'win32') return { ok: true, windows: [] };
   const script =
     'Get-Process | Where-Object { $_.MainWindowTitle -and $_.MainWindowHandle -ne 0 } | Select-Object -First 30 ProcessName, MainWindowTitle | ForEach-Object { "$($_.ProcessName)|$($_.MainWindowTitle)" }';
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { timeout: 8000, windowsHide: true },
-  );
+  const stdout = await runPowerShell(script, { timeoutMs: 8000 });
   const windows = stdout
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -126,20 +119,12 @@ export async function listOpenWindows(): Promise<{ ok: boolean; windows: Array<{
 
 export async function readClipboard(): Promise<{ ok: boolean; text: string }> {
   if (process.platform !== 'win32') return { ok: true, text: '' };
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard -Raw'],
-    { timeout: 5000, windowsHide: true },
-  );
+  const stdout = await runPowerShell('Get-Clipboard -Raw', { timeoutMs: 5000 });
   return { ok: true, text: stdout.slice(0, 4000) };
 }
 
 export async function writeClipboard(text: string): Promise<{ ok: boolean; message: string }> {
   if (process.platform !== 'win32') return { ok: true, message: 'Clipboard updated.' };
-  await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', 'Set-Clipboard -Value $env:MOCHI_CLIP'],
-    { timeout: 5000, windowsHide: true, env: { ...process.env, MOCHI_CLIP: text } },
-  );
+  await runPowerShell('Set-Clipboard -Value $env:MOCHI_CLIP', { timeoutMs: 5000, env: { MOCHI_CLIP: text } });
   return { ok: true, message: `Copied ${text.length} characters to clipboard.` };
 }
