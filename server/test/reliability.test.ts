@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runChat } from '../src/agent.ts';
-import { openDb, type StoredMessage } from '../src/db.ts';
+import { addMessage, ensureThread, openDb, type StoredMessage } from '../src/db.ts';
 import { ollamaChat } from '../src/ollama.ts';
 import type { PlatformAdapter } from '../src/pc/platform.ts';
 import { runPowerShell } from '../src/pc/psWorker.ts';
@@ -71,6 +71,53 @@ describe('when the AI model has a problem', () => {
     const full = await ollama((res) => res.writeHead(500).end('{"error":"model requires more system memory"}'));
     expect((await ask(full.url)).error).toContain('smaller model');
     expect(full.asked()).toBe(1);
+  });
+
+  describe('an empty answer', () => {
+    const EMPTY = line({ message: { role: 'assistant', content: '', thinking: 'Hmm' } }) + line({ done: true, done_reason: 'length' });
+    const talk = async (...bodies: string[]) => {
+      const sent: Array<{ messages: StoredMessage[]; options: { num_predict: number } }> = [];
+      const server = createServer(async (req, res) => {
+        if (req.url !== '/api/chat') return void res.end('{"models":[]}');
+        let raw = '';
+        for await (const c of req) raw += c;
+        sent.push(JSON.parse(raw));
+        res.end(bodies[Math.min(sent.length, bodies.length) - 1]);
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+      close = () => void server.close();
+      const db = openDb(':memory:');
+      const threadId = ensureThread(db, 'long', 'Long chat');
+      for (let i = 0; i < 12; i++) addMessage(db, threadId, { role: i % 2 ? 'assistant' : 'user', content: `old ${i}` });
+      let shown = '';
+      const result = await runChat(
+        { db, chat: ollamaChat(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'tiny') },
+        { threadId, text: 'hello, how are you' },
+        (e) => void (e.event === 'say' && (shown += e.data.text)),
+      );
+      return { sent, shown, saved: result.status === 'complete' ? result.reply.say : '' };
+    };
+
+    it('is asked for again, with less to read and more room', async () => {
+      const t = await talk(EMPTY, word('All good.') + END);
+      expect(t.shown).toBe('All good.');
+      expect(t.sent).toHaveLength(2);
+      expect(t.sent[1].messages.length).toBeLessThan(t.sent[0].messages.length);
+      expect(t.sent[1].messages.at(-1)!.content).toContain('hello, how are you');
+      expect(t.sent[1].options.num_predict).toBeGreaterThan(t.sent[0].options.num_predict);
+    });
+
+    it('is never blamed on the person, and unfinished thinking is not shown', async () => {
+      const t = await talk(EMPTY, word('<think>Hmm, the user') + END);
+      expect(t.sent).toHaveLength(2);
+      expect(t.shown).toContain('empty answer twice');
+      expect(t.saved).toBe(t.shown);
+    });
+
+    it('does not become "Done." after a web search', async () => {
+      const search = line({ message: { role: 'assistant', content: '', tool_calls: [{ function: { name: 'fetch_webpage', arguments: { url: 'http://127.0.0.1/x' } } }] } }) + END;
+      expect((await talk(search, EMPTY, word('Here it is.') + END)).shown).toBe('Here it is.');
+    });
   });
 
   it('starts Ollama when it is not running, and says so in plain words when it cannot', async () => {

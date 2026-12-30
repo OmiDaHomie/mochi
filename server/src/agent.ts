@@ -474,6 +474,25 @@ function toolTextFilter() {
 const ANSWER_NOW =
   "[From Mochi: no more tools can be used for this reply. Answer the user now in plain words, using only what this conversation and its results say. Never fill gaps with a guess, a rating or a detail they don't contain. If they don't answer the question, say briefly that you couldn't confirm it.]";
 
+/** An answer without the model's thinking, also when it never finished thinking. */
+function visibleText(text: string): string {
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/^[\s\S]*?<\/think>\s*/i, '')
+    .replace(/<think>[\s\S]*$/i, '')
+    .trim();
+}
+
+const EMPTY_ANSWER =
+  "I got your message, but Mochi's AI model gave an empty answer twice. Try a new chat, or choose another model in Settings.";
+
+/** The question being answered and the exchange before it. */
+function lastExchanges(messages: StoredMessage[]): StoredMessage[] {
+  const newest = messages.findLastIndex((m) => m.role === 'user');
+  const before = messages.slice(0, Math.max(newest, 0)).findLastIndex((m) => m.role === 'user');
+  return messages.slice(Math.max(before, 0));
+}
+
 function stripStreamingDelta(text: string): string {
   return text
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -526,8 +545,8 @@ async function runSteps(
   const { db, chat } = deps;
   // Set once, so the steps of one reply can reuse what the model has already read.
   const now = `[Now: ${new Date().toString()}]`;
-  const history = (lastStep: boolean): StoredMessage[] => {
-    const shown = storedHistory();
+  const history = (lastStep: boolean, short: boolean): StoredMessage[] => {
+    const shown = short ? lastExchanges(storedHistory()) : storedHistory();
     const newest = shown.findLastIndex((m) => m.role === 'user');
     if (newest >= 0) shown[newest] = { ...shown[newest], content: `${now}\n\n${shown[newest].content}` };
     const screen = liveContext();
@@ -552,6 +571,9 @@ async function runSteps(
     });
   };
 
+  let ranTools = false;
+  let lastToolRead = false;
+  let emptyAnswers = 0;
   const emittedCards: Card[] = [];
   const emittedChips: string[] = [];
   const turnState: TurnState = { unreadablePages: 0, openFailed, failed: new Map() };
@@ -587,7 +609,8 @@ async function runSteps(
         if (s.loadMs !== undefined && !streamedSay) emit({ event: 'status', data: { state: 'thinking' } });
         onStats(s);
       },
-      messages: history(lastStep),
+      messages: history(lastStep, emptyAnswers > 0),
+      roomy: emptyAnswers > 0,
       tools: !lastStep,
       onToken:
         !turnState.openedPage && !turnState.openFailed && !actionFailed(turnState.failed)
@@ -623,12 +646,19 @@ async function runSteps(
     if (!msg || signal?.aborted) return stopped(streamedSay);
     if (!inThink) show(filter.rest());
     const calls = msg.tool_calls ?? [];
+    // An empty answer isn't the person's fault. Ask again with less to read and more room, then admit it.
+    // After an action it is fine, because there finish() says how that went.
+    if (calls.length === 0 && !streamedSay.trim() && !visibleText(msg.content) && emittedCards.length === 0 && (!ranTools || lastToolRead)) {
+      emptyAnswers++;
+      if (emptyAnswers === 1) continue;
+      return finish(deps, threadId, EMPTY_ANSWER, emit, { alreadyStreamed: false, emittedCards, emittedChips });
+    }
     if (calls.length === 0) {
       return finish(deps, threadId, msg.content, emit, {
         alreadyStreamed: streamedSay.length > 0,
         emittedCards,
         emittedChips,
-        ranTools: step > 0,
+        ranTools,
         openedPage: turnState.openedPage,
         openFailed: turnState.openFailed,
         failed: turnState.failed,
@@ -636,6 +666,8 @@ async function runSteps(
     }
 
     addMessage(db, threadId, { role: 'assistant', content: msg.content, tool_calls: calls });
+    ranTools = true;
+    lastToolRead = READ_TOOLS.has(calls.at(-1)!.function.name);
     for (const call of calls) {
       if (signal?.aborted) return stopped();
       const paused = await runTool(deps, threadId, call, msg.content, emit, emittedCards, emittedChips, turnState);
@@ -875,10 +907,7 @@ async function finish(
 ): Promise<AgentResult> {
   const shown = withoutToolText(raw);
   let cleanedRaw = cleanAssistantText(
-    shown
-      .replace(/<think>[\s\S]*?<\/think>/gi, '')
-      .replace(/^[\s\S]*?<\/think>\s*/i, '')
-      .trim(),
+    visibleText(shown),
   );
   if (ctx.ranTools) {
     cleanedRaw = cleanedRaw.replace(/^I don't know\.\s*/i, '').trim();

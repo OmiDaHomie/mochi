@@ -118,6 +118,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   } | null>(null);
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [modelFixed, setModelFixed] = useState(false);
+  const [modelsComplete, setModelsComplete] = useState(false);
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -268,15 +269,34 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   // What is really installed: asked of the server, or of Ollama itself when there is no server
   useEffect(() => {
     let active = true;
-    const list = settings.useAgentServer
-      ? fetchServerModels(settings.agentServerUrl, settings.deviceToken).then((r) => {
-          if (active) setModelFixed(r.fixed);
-          return r.models;
-        })
-      : fetchModels(settings.host);
-    void list.then((found) => active && setModels(found)).catch(() => active && setModels([]));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Ollama can still be starting, so keep looking until it answers.
+    const look = async () => {
+      let complete = false;
+      try {
+        if (settings.useAgentServer) {
+          const r = await fetchServerModels(settings.agentServerUrl, settings.deviceToken);
+          if (!active) return;
+          setModelFixed(r.fixed);
+          setModels(r.models);
+          complete = r.ollamaUp !== false;
+        } else {
+          const found = await fetchModels(settings.host);
+          if (!active) return;
+          setModels(found);
+          complete = true;
+        }
+      } catch {
+        // Tried again below.
+      }
+      if (!active) return;
+      setModelsComplete(complete);
+      if (!complete) timer = setTimeout(() => void look(), 3000);
+    };
+    void look();
     return () => {
       active = false;
+      clearTimeout(timer);
     };
   }, [settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, settings.host]);
 
@@ -533,9 +553,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="mt-2 text-[13px] leading-5 text-[var(--ink-muted)]">
               {modelFixed
                 ? 'This model is set in server/.env.'
-                : models.length > 0
-                  ? 'Every model installed in Ollama. The one you pick is used on all your devices.'
-                  : 'Could not read the list of installed models. Check that Ollama is running.'}
+                : !modelsComplete
+                  ? `Waiting for Ollama, so your other models can be listed. If this doesn't change, open the Ollama app on your PC.`
+                  : models.length > 0
+                    ? 'Every model installed in Ollama. The one you pick is used on all your devices.'
+                    : 'Ollama is running, but no models are installed yet.'}
             </p>
             {modelError && <p className="mt-1 text-[13px] text-[var(--danger)]">{modelError}</p>}
 

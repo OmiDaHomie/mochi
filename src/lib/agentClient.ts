@@ -310,6 +310,8 @@ export async function stopAgentRun(url: string, token: string, runId: string): P
 }
 
 export interface ServerModels {
+  /** False while Ollama isn't answering, so some models may be missing. */
+  ollamaUp?: boolean;
   model: string;
   /** True when server/.env decides, so there is nothing to pick. */
   fixed: boolean;

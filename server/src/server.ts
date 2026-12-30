@@ -15,7 +15,7 @@ import {
 } from './calendar.ts';
 import type { Config } from './config.ts';
 import { isNtfyConfigured } from './notifier.ts';
-import { listOllamaModels, ollamaStatus, type ModelStatus } from './ollama.ts';
+import { listOllamaModels, ollamaStatus, startOllama, type ModelStatus } from './ollama.ts';
 import { LOYAL_BYTES, LOYAL_MODEL } from './loyal.ts';
 import type { ProactiveDeps } from './proactive.ts';
 import { createReminder, deleteReminder, listReminders } from './reminders.ts';
@@ -57,6 +57,7 @@ import { isVoiceRecording, startManualVoiceRecording, stopManualVoiceRecording }
 
 /** 1000 characters take about a minute to say. This only ends a voice that hangs. */
 export const SPEAK_TIMEOUT_MS = 180_000;
+let startingOllama: Promise<boolean> | null = null;
 const MAX_BODY = 25 * 1024 * 1024; // base64 photos
 
 const MIME_TYPES: Record<string, string> = {
@@ -735,13 +736,16 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
   }
   if (req.method === 'GET' && pathname === '/models') {
     const models = await listOllamaModels(config.ollamaUrl);
+    const ollamaUp = models.length > 0 || (await ollamaStatus(config.ollamaUrl, config.model)).reachable;
+    // Someone is looking for a model to pick, so get Ollama going. The list is asked for again until it answers.
+    if (!ollamaUp) startingOllama ??= startOllama(config.ollamaUrl).finally(() => (startingOllama = null));
     const loyalReady = config.loyalStatus ? (await config.loyalStatus()).reachable : false;
     const allModels =
       loyalReady && !models.some((m) => m.name === LOYAL_MODEL)
         ? [{ name: LOYAL_MODEL, sizeBytes: LOYAL_BYTES }, ...models]
         : models;
     const fixed = Boolean(config.modelStatus && !config.loyalStatus);
-    return json(res, 200, { model: config.model, fixed, models: allModels });
+    return json(res, 200, { model: config.model, fixed, models: allModels, ollamaUp });
   }
   if (req.method === 'POST' && pathname === '/model') {
     const body = await readJson(req);

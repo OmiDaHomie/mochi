@@ -20,9 +20,11 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 
 // ---- the stand-in model, which speaks Ollama's protocol
 let storyCut = false;
+let ollamaDown = false;
 const modelsUsed: string[] = [];
 const model = createServer(async (req, res) => {
   if (req.method === 'GET') {
+    if (ollamaDown) return void res.writeHead(503).end();
     res.end(JSON.stringify({ version: '0.0.0', models: [{ name: 'first:8b', size: 5e9 }, { name: 'second:4b', size: 3e9 }] }));
     return;
   }
@@ -193,8 +195,12 @@ await step('the emergency stop shows up everywhere, and only Resume lifts it', a
 });
 
 await step('the model picked in Settings is the one that answers', async () => {
+  // The list appears by itself once Ollama answers, however late that is.
+  ollamaDown = true;
   await tab(page, 'Settings');
   await page.getByRole('button', { name: /^Model/ }).click();
+  await page.getByText('Waiting for Ollama').waitFor();
+  ollamaDown = false;
   await page.getByRole('radio', { name: /second:4b/ }).click();
   await page.locator('[role=radio][aria-checked=true]', { hasText: 'second:4b' }).waitFor();
   await tab(page, 'Chat');

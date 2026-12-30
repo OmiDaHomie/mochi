@@ -25,6 +25,8 @@ export interface ChatRequest {
   /** Called when the model has to load before it can read this. */
   onWaking?: () => void;
   onStats?: (stats: ChatStats) => void;
+  /** Room for a longer answer, for a model that spent the usual amount thinking. */
+  roomy?: boolean;
 }
 
 /** What one model call cost. Holds no message text. */
@@ -334,7 +336,7 @@ export function ollamaChat(
   currentModel: string | (() => string),
   start: (url: string) => Promise<boolean> = startOllama,
 ): ChatFn {
-  const ask = async ({ messages, tools, onToken, signal, onWaking, onStats }: ChatRequest, model: string): Promise<StoredMessage> => {
+  const ask = async ({ messages, tools, onToken, signal, onWaking, onStats, roomy }: ChatRequest, model: string): Promise<StoredMessage> => {
     const activeTools = selectTools(tools);
     if (onWaking) void isLoaded(ollamaUrl, model).then((loaded) => loaded === false && onWaking());
 
@@ -352,7 +354,7 @@ export function ollamaChat(
           stream: useStream,
           think: false,
           keep_alive: KEEP_ALIVE,
-          options: { num_ctx: NUM_CTX, num_predict: 1024, temperature: 0.45, repeat_penalty: 1.15 },
+          options: { num_ctx: NUM_CTX, num_predict: roomy ? 4096 : 1024, temperature: 0.45, repeat_penalty: 1.15 },
           ...(activeTools && activeTools.length > 0 ? { tools: activeTools } : {}),
         }),
       });
@@ -372,10 +374,12 @@ export function ollamaChat(
       let toolCalls: StoredMessage['tool_calls'] = undefined;
       let suppressStream = false;
       let finished = false;
+      let thought = 0;
+      let ending = '';
 
       const readLine = (line: string) => {
         if (!line.trim()) return;
-        let chunk: { message?: StoredMessage; error?: string; done?: boolean; load_duration?: number; prompt_eval_count?: number };
+        let chunk: { message?: StoredMessage & { thinking?: string }; error?: string; done?: boolean; done_reason?: string; load_duration?: number; prompt_eval_count?: number };
         try {
           chunk = JSON.parse(line);
         } catch {
@@ -385,8 +389,10 @@ export function ollamaChat(
         if (chunk.error) throw ollamaProblem(500, chunk.error, model);
         if (chunk.done) {
           finished = true;
+          ending = `${chunk.done_reason ?? 'no reason'}, read ${chunk.prompt_eval_count ?? '?'} tokens`;
           onStats?.({ loadMs: Math.round((chunk.load_duration ?? 0) / 1e6), tokensRead: chunk.prompt_eval_count });
         }
+        thought += chunk.message?.thinking?.length ?? 0;
         if (chunk.message?.tool_calls?.length) {
           toolCalls = [...(toolCalls ?? []), ...chunk.message.tool_calls];
         }
@@ -408,6 +414,8 @@ export function ollamaChat(
       }
       readLine(buffer);
       if (!finished) throw new ModelError(MODEL_STOPPED, true);
+      // Says why without saying what, because this ends up in a log file.
+      if (!content.trim() && !toolCalls) console.warn(`Empty answer from ${model}: ${ending}, ${thought} characters of thinking.`);
       return { role: 'assistant', content, ...(toolCalls ? { tool_calls: toolCalls } : {}) };
     } catch (err) {
       if (err instanceof ModelError || signal?.aborted) throw err;
