@@ -4,6 +4,8 @@ import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readClipboard, writeClipboard } from '../src/pc/desktopFiles.ts';
+import { gameInFront } from '../src/gameWatch.ts';
+import { runPowerShell } from '../src/pc/psWorker.ts';
 import { inspectActiveWindow } from '../src/pc/uiAutomation.ts';
 import { createPlatformAdapter } from '../src/pc/windows.ts';
 
@@ -71,5 +73,25 @@ $f.Add_Shown({ $f.Activate(); $t.Focus(); [IO.File]::WriteAllText($env:T_FILE, '
     expect((await pc.openApp('notepad')).message).toBe('Opened Notepad.');
     expect((await pc.focusApp('notepad')).message).toBe('Notepad is in front now.');
     await pc.closeApp('notepad');
+  });
+
+  it('sees a program that fills the screen, and not a normal window', { timeout: 60_000 }, async () => {
+    const normal = await window('Normal window');
+    expect(normal()).toBe('');
+    expect(await gameInFront(runPowerShell)).toBeNull();
+    const file = join(dir, 'game.txt');
+    const script = `
+Add-Type -AssemblyName System.Windows.Forms
+$f = New-Object Windows.Forms.Form
+$f.FormBorderStyle = 'None'
+$f.StartPosition = 'Manual'
+$f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+$f.Add_Shown({ $f.Activate(); [IO.File]::WriteAllText($env:T_FILE, '') })
+[Windows.Forms.Application]::Run($f)`;
+    const game = spawn('powershell.exe', ['-NoProfile', '-Command', script], { env: { ...process.env, T_FILE: file }, stdio: 'ignore' });
+    open.push(game);
+    await expect.poll(() => existsSync(file), { timeout: 30_000 }).toBe(true);
+    await expect.poll(() => gameInFront(runPowerShell), { timeout: 10_000 }).toBe('powershell');
+    game.kill();
   });
 });

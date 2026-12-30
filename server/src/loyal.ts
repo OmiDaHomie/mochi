@@ -216,5 +216,5 @@ export function createLoyal(opts: LoyalOptions = {}) {
   const status = async (): Promise<ModelStatus> =>
     installed() ? { reachable: true, modelInstalled: true } : { reachable: false, modelInstalled: false, error: INSTALL_HINT };
 
-  return { chat, status, stop, ready, warm, endpoint: () => ({ baseUrl, key }) };
+  return { chat, status, stop, ready, warm, loaded: () => child !== null, endpoint: () => ({ baseUrl, key }) };
 }

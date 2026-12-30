@@ -249,13 +249,14 @@ const KEEP_ALIVE = '30m';
 /** Has to match between warming and chatting, or Ollama loads the model again. */
 const NUM_CTX = 8192;
 
-async function isLoaded(ollamaUrl: string, model: string): Promise<boolean> {
+/** Whether Ollama has the model in memory, or null when it doesn't answer. */
+export async function isLoaded(ollamaUrl: string, model: string): Promise<boolean | null> {
   try {
     const res = await fetch(`${ollamaUrl}/api/ps`, { signal: AbortSignal.timeout(500) });
     const { models = [] } = (await res.json()) as { models?: Array<{ name: string }> };
     return models.some((m) => m.name === (model.includes(':') ? model : `${model}:latest`));
   } catch {
-    return true; // Unknown, so don't claim it is waking up.
+    return null;
   }
 }
 
@@ -335,7 +336,7 @@ export function ollamaChat(
 ): ChatFn {
   const ask = async ({ messages, tools, onToken, signal, onWaking, onStats }: ChatRequest, model: string): Promise<StoredMessage> => {
     const activeTools = selectTools(tools);
-    if (onWaking) void isLoaded(ollamaUrl, model).then((loaded) => loaded || onWaking());
+    if (onWaking) void isLoaded(ollamaUrl, model).then((loaded) => loaded === false && onWaking());
 
     const useStream = Boolean(onToken);
     const stall = stallTimer();

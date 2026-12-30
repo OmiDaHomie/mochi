@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const { existsSync, readFileSync, writeFileSync } = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
+const { createRestartPolicy, lastProblem, openServerLog } = require('./serverGuard.cjs');
 
 const PREFS_FILE = path.join(__dirname, 'window-prefs.json');
 const DEFAULT_WINDOW_PREFS = {
@@ -46,6 +47,7 @@ function getEffectiveLiveDisplayIndex() {
 const ROOT_DIR = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(ROOT_DIR, 'server');
 const TOKEN_FILE = path.join(SERVER_DIR, '.device-token');
+const SERVER_LOG = path.join(SERVER_DIR, 'logs', 'server.log');
 const ICON_ICO = path.join(__dirname, 'mochi.ico');
 const ENV_FILE = path.join(SERVER_DIR, '.env');
 if (existsSync(ENV_FILE)) {
@@ -64,9 +66,8 @@ let overlayReq = null;
 let overlayReconnectTimer = null;
 let tray = null;
 let serverProc = null;
-let serverRestartCount = 0;
+const restarts = createRestartPolicy();
 let serverRestartTimer = null;
-const MAX_SERVER_RESTARTS = 3;
 let isQuitting = false;
 
 if (!app.requestSingleInstanceLock()) {
@@ -141,10 +142,11 @@ async function ensureServerRunning() {
     app.quit();
     process.exit(1);
   }
-  serverProc = spawn('node', [tsxCli, 'src/main.ts'], {
+  const log = openServerLog(SERVER_LOG);
+  const child = spawn('node', [tsxCli, 'src/main.ts'], {
     cwd: SERVER_DIR,
     windowsHide: true,
-    stdio: 'ignore',
+    stdio: ['ignore', log.fd, log.fd],
     env: {
       ...process.env,
       OLLAMA_URL: backendUrl,
@@ -157,25 +159,63 @@ async function ensureServerRunning() {
       MOCHI_DESKTOP_PID: String(process.pid),
     },
   });
-  serverProc.on('exit', (code) => {
-    serverProc = null;
-    if (!isQuitting && code !== 0 && serverRestartCount < MAX_SERVER_RESTARTS) {
-      serverRestartCount += 1;
-      const delayMs = serverRestartCount * 1000;
-      serverRestartTimer = setTimeout(() => {
-        serverRestartTimer = null;
-        if (!isQuitting) void ensureServerRunning();
-      }, delayMs);
-    }
+  log.close(); // the server has its own copy
+  serverProc = child;
+  child.on('error', (e) => {
+    // Node.js itself didn't start, so there is no exit to wait for and nothing in the log.
+    if (serverProc === child) serverProc = null;
+    void showServerProblem(e.code === 'ENOENT' ? 'Node.js was not found. Install it from nodejs.org.' : e.message);
+  });
+  child.on('exit', (code) => {
+    if (serverProc === child) serverProc = null;
+    if (isQuitting || code === 0) return;
+    const delayMs = restarts.next();
+    if (delayMs === null) return void showServerProblem(lastProblem(SERVER_LOG));
+    serverRestartTimer = setTimeout(() => {
+      serverRestartTimer = null;
+      if (!isQuitting) void ensureServerRunning();
+    }, delayMs);
   });
 
   for (let i = 0; i < 60; i++) {
-    if (await isServerHealthy()) {
-      serverRestartCount = 0;
-      return;
-    }
+    if (await isServerHealthy()) return;
     await new Promise((r) => setTimeout(r, 250));
   }
+}
+
+let showingServerProblem = false;
+let markWindowReady;
+const windowReady = new Promise((r) => (markWindowReady = r));
+
+/** Mochi can't work without its server, so say so instead of sitting there silently. */
+async function showServerProblem(reason) {
+  if (showingServerProblem || isQuitting) return;
+  showingServerProblem = true;
+  // Attached to Mochi's window, or it would end up hidden behind it.
+  await windowReady;
+  const parent = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? [mainWindow] : [];
+  const { response } = await dialog.showMessageBox(...parent, {
+    type: 'error',
+    title: 'Mochi',
+    message: 'Mochi stopped working',
+    detail: `${reason || 'It closed several times in a row.'}\n\nThe log has the details: server\\logs\\server.log`,
+    buttons: ['Try again', 'Open the log', 'Quit Mochi'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  showingServerProblem = false;
+  if (response === 2) {
+    isQuitting = true;
+    return app.quit();
+  }
+  if (response === 1) {
+    await shell.openPath(SERVER_LOG);
+    return showServerProblem(reason);
+  }
+  restarts.reset();
+  await ensureServerRunning();
+  if (mainWindow && (await isServerHealthy())) void mainWindow.loadURL(getAppUrl());
 }
 
 function getDeviceToken() {
@@ -249,6 +289,7 @@ async function createWindow() {
 
   mainWindow.once('ready-to-show', () => {
     if (!windowPrefs.startMinimized) mainWindow.show();
+    markWindowReady();
   });
 
   const persistBounds = () => {
@@ -901,6 +942,7 @@ app.whenReady().then(async () => {
   await ensureServerRunning();
   createTray();
   await createWindow();
+  setTimeout(markWindowReady, 5000); // in case the window never gets as far as showing
   connectOverlayStream();
 
   globalShortcut.register('Alt+Space', () => toggleLiveBar());

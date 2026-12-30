@@ -4,6 +4,16 @@ export type Db = DatabaseSync;
 
 export function openDb(path: string): Db {
   const db = new DatabaseSync(path);
+  try {
+    prepareTables(db);
+    return db;
+  } catch (e) {
+    db.close(); // Windows can't move a file that is still open
+    throw e;
+  }
+}
+
+function prepareTables(db: Db): void {
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS threads (
@@ -87,7 +97,6 @@ export function openDb(path: string): Db {
   if (!taskCols.has('result')) db.exec('ALTER TABLE tasks ADD COLUMN result TEXT');
   if (!taskCols.has('updated_at')) db.exec('ALTER TABLE tasks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0');
   rescueHiddenItems(db);
-  return db;
 }
 
 /**

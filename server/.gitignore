@@ -1,6 +1,8 @@
 node_modules/
 *.db
 *.db-*
+*.db.broken-*
+backups/
 .env
 .env.*
 !.env.example

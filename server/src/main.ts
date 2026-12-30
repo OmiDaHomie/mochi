@@ -1,14 +1,18 @@
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { MOCHI_V3_SYSTEM_PROMPT } from './agent.ts';
 import { loadConfig } from './config.ts';
-import { openDb } from './db.ts';
-import { ollamaChat, unloadModel, warmOllama } from './ollama.ts';
+import { backUp, openDbOrRestore } from './backup.ts';
+import { startGameWatch } from './gameWatch.ts';
+import { getNotebookPath } from './notebook.ts';
+import { isLoaded, isOpenAiCompatUrl, ollamaChat, unloadModel, warmOllama } from './ollama.ts';
 import { updateLiveConfig } from './pc/overlayBus.ts';
+import { runPowerShell } from './pc/psWorker.ts';
 import { defaultSafetyConfig } from './pc/safety.ts';
 import { createLoyal, LOYAL_MODEL } from './loyal.ts';
 import { createPhoneAccess } from './phoneAccess.ts';
 import { startProactiveScheduler } from './proactive.ts';
+import { createReminder } from './reminders.ts';
 import { createReplyLog } from './replyLog.ts';
 import { createApp } from './server.ts';
 import { createSettings } from './settings.ts';
@@ -27,11 +31,18 @@ try {
   process.exit(1);
 }
 
-const db = openDb(config.dbPath);
+const backupDir = resolve(dirname(resolve(config.dbPath)), 'backups');
+const { db, repaired } = openDbOrRestore(config.dbPath, backupDir);
+if (repaired) {
+  console.error(repaired);
+  // As a reminder, because those ring on every device and stay in the list.
+  createReminder(db, { title: repaired, trigger_at: Date.now() });
+}
 // Always instantiate Loyal controller so Settings can hot-switch between Loyal 6GB and Ollama models.
 const loyal = createLoyal({ rules: MOCHI_V3_SYSTEM_PROMPT });
 const { ollamaUrl, model: envModel } = config;
-const settings = createSettings(process.env.SETTINGS_PATH || resolve(import.meta.dirname, '..', 'settings.json'));
+const settingsPath = process.env.SETTINGS_PATH || resolve(import.meta.dirname, '..', 'settings.json');
+const settings = createSettings(settingsPath);
 const saved = settings.get();
 // The model picked in Settings, unless MODEL in server/.env has changed since.
 let model = (saved.modelInsteadOf === envModel && saved.model) || envModel;
@@ -54,10 +65,21 @@ const safetyConfig = {
   ...(saved.appPermissions ? { appPermissions: saved.appPermissions } : {}),
 };
 if (saved.controlMode) updateLiveConfig({ controlMode: saved.controlMode });
+/** So a game never takes the model away in the middle of an answer. */
+const use = { active: 0, last: 0 };
+async function using<T>(work: () => Promise<T>): Promise<T> {
+  use.active++;
+  try {
+    return await work();
+  } finally {
+    use.active--;
+    use.last = Date.now();
+  }
+}
 const deps = {
   db,
   chat: (args: Parameters<typeof ollamaChatFn>[0]) =>
-    model === LOYAL_MODEL ? loyal.chat(args) : ollamaChatFn(args),
+    using(() => (model === LOYAL_MODEL ? loyal.chat(args) : ollamaChatFn(args))),
   safetyConfig,
   onReply: createReplyLog(resolve(import.meta.dirname, '..', 'logs', 'replies.log'), () => model),
 };
@@ -74,7 +96,7 @@ const app = createApp(deps, {
   loyalStatus: loyal.status,
   settings,
   setModel,
-  warmModel: () => (model === LOYAL_MODEL ? loyal.warm() : warmOllama(ollamaUrl, model)),
+  warmModel: () => using(() => (model === LOYAL_MODEL ? loyal.warm() : warmOllama(ollamaUrl, model))),
 });
 const scheme = config.tlsCert && config.tlsKey ? 'https' : 'http';
 app.listen(config.port, config.bind, () => {
@@ -88,6 +110,26 @@ app.listen(config.port, config.bind, () => {
   if (isTelegramConfigured()) {
     startTelegramPolling(deps);
     console.log('Telegram bot polling active.');
+  }
+  const daily = () => {
+    try {
+      const file = backUp(db, backupDir, { alsoCopy: [resolve(getNotebookPath()), settingsPath] });
+      if (file) console.log(`Backed up to ${file}`);
+    } catch (e) {
+      console.error(`Backup failed: ${(e as Error).message}`);
+    }
+  };
+  daily();
+  setInterval(daily, 60 * 60_000).unref();
+  if (process.platform === 'win32' && process.env.FREE_GPU_FOR_GAMES !== '0') {
+    startGameWatch({
+      run: runPowerShell,
+      loaded: async () =>
+        model === LOYAL_MODEL ? loyal.loaded() : !isOpenAiCompatUrl(ollamaUrl) && (await isLoaded(ollamaUrl, model)) === true,
+      free: () => (model === LOYAL_MODEL ? loyal.stop() : unloadModel(ollamaUrl, model)),
+      busy: () => use.active > 0,
+      lastUsed: () => use.last,
+    });
   }
   if (process.env.VOICE_PREWARM !== '0') {
     warmVoiceWorker();

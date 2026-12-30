@@ -135,6 +135,12 @@ npm.cmd run setup
 
 If `git pull` complains about `package-lock.json`, run `git checkout -- package-lock.json server/package-lock.json desktop/package-lock.json` and pull again. If you downloaded a ZIP, clone the repository and copy `muse.db`, `mochi-memory.json`, `.device-token`, `.env`, `credentials.json`, `token.json` and the `memory` folder (whichever exist) from the old `server` folder into the new one.
 
+## Games, backups and crashes
+
+- **Games:** the AI model leaves graphics memory within about 15 seconds of a full-screen game coming to the front, unless you used Mochi in the last minute. It loads again when you next ask something. `FREE_GPU_FOR_GAMES=0` in `server/.env` turns this off.
+- **Backups:** once a day Mochi copies its database, notebook and settings to `server/backups` and keeps the last 7 days. If the database is damaged, Mochi goes back to the newest good copy by itself, keeps the damaged file and tells you. The copies are on the same disk, so copy that folder elsewhere to survive a broken drive.
+- **Crashes:** the desktop app writes the server's messages to `server/logs/server.log`, never what you say. It restarts the server up to 3 times in 5 minutes, then shows what went wrong.
+
 ## Testing
 
 ```powershell
@@ -153,7 +159,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **268** (`34` PWA + `217` server + `17` voice), plus **9** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **283** (`37` PWA and desktop + `229` server + `17` voice), plus **9** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 
