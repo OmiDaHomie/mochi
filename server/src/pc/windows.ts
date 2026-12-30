@@ -155,19 +155,20 @@ public class MochiFront {
   [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
-  // Top window first. Skips Mochi (the app, or a browser tab showing it), tool windows and hidden store apps.
+  // Top window first. Skips Mochi (the app, its overlay and Live bar, or a browser tab showing it), tool windows,
+  // hidden store apps, and windows that clicks go through or that can't be typed in.
   public static string Find(uint mochi) {
     string found = "";
     EnumWindows((h, l) => {
       if (!IsWindowVisible(h) || IsIconic(h)) return true;
-      if ((GetWindowLong(h, -20) & 0x80) != 0) return true;
+      if ((GetWindowLong(h, -20) & (0x80 | 0x20 | 0x08000000)) != 0) return true;
       int cloaked = 0;
       DwmGetWindowAttribute(h, 14, out cloaked, 4);
       if (cloaked != 0) return true;
       var s = new StringBuilder(512);
       GetWindowText(h, s, 512);
       string title = s.ToString();
-      if (title == "" || title == "Program Manager" || title == "Mochi" || title.StartsWith("Mochi - ")) return true;
+      if (title == "" || title == "Program Manager" || title == "Mochi" || title == "Mochi Overlay" || title == "Mochi Live" || title.StartsWith("Mochi - ")) return true;
       uint pid;
       GetWindowThreadProcessId(h, out pid);
       if (mochi != 0 && pid == mochi) return true;

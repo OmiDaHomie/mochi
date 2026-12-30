@@ -82,6 +82,9 @@ Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName -matc
     const pc = createPlatformAdapter();
     const list = await window('Shopping list');
     const mochi = await window('Mochi');
+    // These are in front too when Mochi runs, and it doesn't always know that they are its own.
+    await window('Mochi Overlay');
+    await window('Mochi Live');
 
     const target = await pc.typingTarget!();
     expect(target?.title).toBe('Shopping list');
