@@ -26,7 +26,7 @@ See `.env.example` for a ready-to-copy template.
 | Env | Default | Notes |
 | --- | --- | --- |
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama endpoint. |
-| `MODEL` | `qwen3:8b` | Local model with native tool calling. |
+| `MODEL` | `qwen3.5:9b` | Local model with native tool calling. |
 | `PORT` / `BIND` | `8787` / `127.0.0.1` | Single-port server bind address and port. |
 | `DEVICE_TOKEN` | auto on loopback | Required when `BIND` is not `127.0.0.1`. |
 | `CORS_ORIGIN` | `http(s)://<bind>:<port>` | Explicit allowed PWA origin. |

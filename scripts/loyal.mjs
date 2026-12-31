@@ -20,7 +20,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIR = path.join(ROOT, 'server', 'models', 'loyal');
 const ENV_FILE = path.join(ROOT, 'server', '.env');
 const MODEL_ID = 'loyal-6gb';
-const DEFAULT_MODEL = 'qwen3:14b';
+const DEFAULT_MODEL = 'qwen3.5:9b';
 
 const ENGINE = {
   url: 'https://github.com/OmiDaHomie/mochi/releases/download/loyal-engine-1/loyal-engine-win-x64.zip',

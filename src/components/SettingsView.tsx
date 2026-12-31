@@ -119,6 +119,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [modelFixed, setModelFixed] = useState(false);
   const [modelsComplete, setModelsComplete] = useState(false);
+  const [download, setDownload] = useState<{ name: string; percent: number }>();
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -279,7 +280,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           if (!active) return;
           setModelFixed(r.fixed);
           setModels(r.models);
-          complete = r.ollamaUp !== false;
+          setDownload(r.download);
+          complete = r.ollamaUp !== false && !r.download;
         } else {
           const found = await fetchModels(settings.host);
           if (!active) return;
@@ -553,6 +555,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <p className="mt-2 text-[13px] leading-5 text-[var(--ink-muted)]">
               {modelFixed
                 ? 'This model is set in server/.env.'
+                : download
+                  ? `Downloading ${download.name}, ${download.percent}% done. Mochi tests it and switches to it by itself.`
                 : !modelsComplete
                   ? `Waiting for Ollama, so your other models can be listed. If this doesn't change, open the Ollama app on your PC.`
                   : models.length > 0

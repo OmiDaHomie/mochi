@@ -43,7 +43,7 @@ flowchart LR
   UI["Mochi PWA / Electron Desktop"] -->|HTTPS/HTTP + Bearer + SSE| Server["Node.js Agent Server (:8787)"]
   Voice["Local Voice Daemon (Whisper + SAPI)"] -->|POST /chat + Bearer| Server
   Server -->|Fast Router <1ms| PC["Windows Adapter & Safety Gate"]
-  Server -->|Tool Loop| Ollama["Local Ollama (:11434, qwen3:14b)"]
+  Server -->|Tool Loop| Ollama["Local Ollama (:11434, qwen3.5:9b)"]
   Server -->|Playwright + SSRF Guard| Web["Public Web"]
   Server -->|node:sqlite| DB["SQLite (threads, memory, tasks, notes, reminders)"]
   Server -.->|Optional OAuth / Push| Ext["Google Calendar / Gmail / ntfy / Telegram"]
@@ -65,7 +65,7 @@ flowchart LR
 - **Node.js** `>= 22.5` (uses built-in `node:sqlite`, `node:http`, `fetch`)
 - **Ollama** running locally with a tool-calling model:
   ```powershell
-  ollama pull qwen3:14b
+  ollama pull qwen3.5:9b
   ```
 - **Python** `3.11+` *(optional, for the local voice daemon in `voice/`)*
 
@@ -97,6 +97,8 @@ Quit Mochi, then:
 npm.cmd run loyal            # download, check and switch to it
 npm.cmd run loyal -- --off   # switch back to the model you used before
 ```
+
+Loyal is not the default. If an older version of Mochi was using it, Mochi downloads `qwen3.5:9b` once, tests it and switches. You can still choose Loyal in **Settings → Model**.
 
 Mochi loads it when you start writing or talking, and frees the graphics memory after 5 minutes without a message. After the first load it keeps about 1 GB in `server/models/loyal/warm`, so later loads are quicker. That file holds only Mochi's fixed rules and tools, never your chats or memories. Set `LOYAL_IDLE_SECONDS` in `server/.env` to change that. If it doesn't start, look at `server/logs/loyal-engine.log`. To remove it, switch back and delete `server/models/loyal`.
 
@@ -159,7 +161,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **286** (`37` PWA and desktop + `232` server + `17` voice), plus **9** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **291** (`37` PWA and desktop + `237` server + `17` voice), plus **9** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 

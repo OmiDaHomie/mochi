@@ -2,10 +2,11 @@ import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { MOCHI_V3_SYSTEM_PROMPT } from './agent.ts';
 import { loadConfig } from './config.ts';
+import { answersAfterTool, DEFAULT_MODEL, OLD_DEFAULT_MODEL, pullModel, switchToDefault } from './defaultModel.ts';
 import { backUp, openDbOrRestore } from './backup.ts';
 import { startGameWatch } from './gameWatch.ts';
 import { getNotebookPath } from './notebook.ts';
-import { isLoaded, isOpenAiCompatUrl, ollamaChat, unloadModel, warmOllama } from './ollama.ts';
+import { isLoaded, isOpenAiCompatUrl, ollamaChat, ollamaStatus, startOllama, unloadModel, warmOllama } from './ollama.ts';
 import { updateLiveConfig } from './pc/overlayBus.ts';
 import { runPowerShell } from './pc/psWorker.ts';
 import { defaultSafetyConfig } from './pc/safety.ts';
@@ -45,7 +46,11 @@ const settingsPath = process.env.SETTINGS_PATH || resolve(import.meta.dirname, '
 const settings = createSettings(settingsPath);
 const saved = settings.get();
 // The model picked in Settings, unless MODEL in server/.env has changed since.
-let model = (saved.modelInsteadOf === envModel && saved.model) || envModel;
+// Without MODEL, a pick made under the old default still counts.
+const sameDefault = saved.modelInsteadOf === envModel || (!process.env.MODEL && saved.modelInsteadOf === OLD_DEFAULT_MODEL);
+let model = (sameDefault && saved.model) || envModel;
+/** Percent done while the default model is being downloaded. */
+let downloading: number | null = null;
 const ollamaChatFn = ollamaChat(ollamaUrl, () => model);
 const setModel = (next: string) => {
   if (next === model) return;
@@ -57,6 +62,40 @@ const setModel = (next: string) => {
   model = next;
   settings.set({ model: next, modelInsteadOf: envModel });
 };
+const installed = async (name: string) => (await ollamaStatus(ollamaUrl, name)).modelInstalled;
+const ollamaReady = async () => (await ollamaStatus(ollamaUrl, DEFAULT_MODEL)).reachable || (await startOllama(ollamaUrl));
+
+/** Loyal 6GB is no longer the default. It keeps answering until its replacement is downloaded and tested. */
+async function replaceLoyal(): Promise<void> {
+  try {
+    const switched = await switchToDefault({
+      stillWanted: () => model === LOYAL_MODEL,
+      ready: ollamaReady,
+      installed: () => installed(DEFAULT_MODEL),
+      pull: async () => {
+        downloading = 0;
+        await pullModel(ollamaUrl, DEFAULT_MODEL, (percent) => (downloading = percent));
+      },
+      works: () => using(() => answersAfterTool(ollamaChat(ollamaUrl, DEFAULT_MODEL))),
+      use: () => setModel(DEFAULT_MODEL),
+    });
+    settings.set({ loyalReplaced: true });
+    if (switched) createReminder(db, { title: `Mochi now uses ${DEFAULT_MODEL} instead of Loyal 6GB.`, trigger_at: Date.now() });
+  } catch (e) {
+    const reason = (e as Error).message;
+    console.error(`Could not switch to ${DEFAULT_MODEL}: ${reason}`);
+    createReminder(db, { title: `Mochi still uses Loyal 6GB. ${reason} I'll try again next time Mochi starts.`, trigger_at: Date.now() });
+  } finally {
+    downloading = null;
+  }
+}
+
+/** Someone who never chose a model has the old default installed, so that one goes on working. */
+async function keepOldDefault(): Promise<void> {
+  if (!(await ollamaReady()) || (await installed(DEFAULT_MODEL)) || !(await installed(OLD_DEFAULT_MODEL))) return;
+  if (model === DEFAULT_MODEL) model = OLD_DEFAULT_MODEL;
+}
+
 const safetyConfig = {
   ...defaultSafetyConfig(),
   ...(saved.allowlist ? { allowlist: saved.allowlist } : {}),
@@ -94,6 +133,7 @@ const app = createApp(deps, {
     return model === LOYAL_MODEL ? loyal.status : undefined;
   },
   loyalStatus: loyal.status,
+  modelDownload: () => (downloading === null ? undefined : { name: DEFAULT_MODEL, percent: downloading }),
   settings,
   setModel,
   warmModel: () => using(() => (model === LOYAL_MODEL ? loyal.warm() : warmOllama(ollamaUrl, model))),
@@ -119,6 +159,10 @@ app.listen(config.port, config.bind, () => {
       console.error(`Backup failed: ${(e as Error).message}`);
     }
   };
+  if (model === LOYAL_MODEL && !saved.loyalReplaced) void replaceLoyal();
+  // Not using Loyal now, so if it is chosen from here on, that is on purpose.
+  if (model !== LOYAL_MODEL && !saved.loyalReplaced) settings.set({ loyalReplaced: true });
+  if (!process.env.MODEL && model === DEFAULT_MODEL) void keepOldDefault();
   daily();
   setInterval(daily, 60 * 60_000).unref();
   if (process.platform === 'win32' && process.env.FREE_GPU_FOR_GAMES !== '0') {

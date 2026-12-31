@@ -56,7 +56,7 @@
 - **Optional Single-Port HTTPS:** Setting `TLS_CERT` + `TLS_KEY` enables `https.createServer` on the same single port and switches default `corsOrigin`/OAuth scheme to `https://`. *(Windows DPAPI secret encryption deferred.)*
 
 ## 4. Local LLM Notes
-- `qwen3:14b` (`think: false`, `keep_alive: '30m'`) is the default model for fast local tool calling and concise responses.
+- `qwen3.5:9b` (`think: false`, `keep_alive: '30m'`) is the default model for fast local tool calling and concise responses.
 
 ## 5. Checks
 - `npm.cmd run lint`, `npm.cmd run typecheck`, `npm.cmd run test:all`, `python -m unittest voice/test_voice.py`.

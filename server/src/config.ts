@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { DEFAULT_MODEL } from './defaultModel.ts';
 
 export interface Config {
   ollamaUrl: string;
@@ -47,7 +48,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   return {
     ollamaUrl: (env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, ''),
-    model: env.MODEL || 'qwen3:14b',
+    model: env.MODEL || DEFAULT_MODEL,
     port,
     bind,
     publicHost: env.PUBLIC_HOST?.trim() || undefined,

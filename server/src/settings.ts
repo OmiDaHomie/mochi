@@ -12,6 +12,8 @@ export interface SavedSettings {
   /** The model picked in Settings, and the MODEL it replaced. Changing MODEL in server/.env wins again. */
   model?: string;
   modelInsteadOf?: string;
+  /** Loyal 6GB was replaced as the default. Choosing it after that is the person's own choice, and stays. */
+  loyalReplaced?: boolean;
 }
 
 export interface SettingsStore {

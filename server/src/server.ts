@@ -137,6 +137,7 @@ export type AppConfig = Pick<Config, 'deviceToken' | 'corsOrigin' | 'ollamaUrl' 
   /** Set when something other than Ollama runs the model. */
   modelStatus?: () => Promise<ModelStatus>;
   loyalStatus?: () => Promise<ModelStatus>;
+  modelDownload?: () => { name: string; percent: number } | undefined;
   settings?: SettingsStore;
   /** Changes the model for every reply from now on. */
   setModel?: (model: string) => void;
@@ -265,6 +266,7 @@ interface RouteCtx {
   phoneAccess?: PhoneAccess;
   modelStatus?: () => Promise<ModelStatus>;
   loyalStatus?: () => Promise<ModelStatus>;
+  modelDownload?: () => { name: string; percent: number } | undefined;
   settings?: SettingsStore;
   /** Changes the model for every reply from now on. */
   setModel?: (model: string) => void;
@@ -745,7 +747,7 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
         ? [{ name: LOYAL_MODEL, sizeBytes: LOYAL_BYTES }, ...models]
         : models;
     const fixed = Boolean(config.modelStatus && !config.loyalStatus);
-    return json(res, 200, { model: config.model, fixed, models: allModels, ollamaUp });
+    return json(res, 200, { model: config.model, fixed, models: allModels, ollamaUp, download: config.modelDownload?.() });
   }
   if (req.method === 'POST' && pathname === '/model') {
     const body = await readJson(req);
