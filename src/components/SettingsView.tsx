@@ -8,6 +8,7 @@ import {
   Server,
   Share,
   Smartphone,
+  Trash2,
   Zap,
 } from 'lucide-react';
 import { MuseAvatar } from './MuseAvatar';
@@ -17,7 +18,7 @@ import { UpdateSection } from './UpdateSection';
 import { BRAND } from '../brand';
 import { Fold, FoldGroup } from './Fold';
 import { Page, PageTitle } from './ui';
-import { checkServerHealth, fetchServerModels, setServerModel } from '../lib/agentClient';
+import { changeServerModels, checkServerHealth, fetchServerModels, setServerModel, type ServerModels } from '../lib/agentClient';
 import { fetchModels, testConnection } from '../lib/ollama';
 import type { AppSettings, ConnectionStatus, FlavourTheme, OllamaModel } from '../types';
 
@@ -119,7 +120,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [models, setModels] = useState<OllamaModel[]>([]);
   const [modelFixed, setModelFixed] = useState(false);
   const [modelsComplete, setModelsComplete] = useState(false);
-  const [download, setDownload] = useState<{ name: string; percent: number }>();
+  const [manage, setManage] = useState<Pick<ServerModels, 'canManage' | 'download' | 'notice'>>({});
+  const { download } = manage;
+  const [newModel, setNewModel] = useState('');
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [modelsVersion, setModelsVersion] = useState(0);
   const [modelBusy, setModelBusy] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
@@ -280,7 +285,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           if (!active) return;
           setModelFixed(r.fixed);
           setModels(r.models);
-          setDownload(r.download);
+          setManage(r);
           complete = r.ollamaUp !== false && !r.download;
         } else {
           const found = await fetchModels(settings.host);
@@ -300,7 +305,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       active = false;
       clearTimeout(timer);
     };
-  }, [settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, settings.host]);
+  }, [settings.useAgentServer, settings.agentServerUrl, settings.deviceToken, settings.host, modelsVersion]);
 
   const handleTestConnection = async () => {
     const trimmedHost = settings.host.trim();
@@ -386,6 +391,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setModelError(err instanceof Error ? err.message : 'Could not switch the model');
     } finally {
       setModelBusy(false);
+    }
+  };
+
+  const handleChangeModels = async (action: 'add' | 'remove' | 'cancel', name?: string) => {
+    if (modelBusy) return;
+    setModelBusy(true);
+    setModelError(null);
+    try {
+      await changeServerModels(settings.agentServerUrl, settings.deviceToken, action, name);
+      if (action === 'add') setNewModel('');
+    } catch (err) {
+      setModelError(err instanceof Error ? err.message : 'Could not change the models');
+    } finally {
+      setRemoving(null);
+      setModelBusy(false);
+      setModelsVersion((v) => v + 1); // reads the list again
     }
   };
 
@@ -531,24 +552,54 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             {models.length > 0 && !modelFixed && (
               <div role="radiogroup" aria-label="Model" className="overflow-hidden rounded-xl border border-[var(--border-soft)]">
                 {models.map((model) => (
-                  <button
+                  <div
                     key={model.name}
-                    type="button"
-                    role="radio"
-                    aria-checked={model.name === settings.model}
-                    disabled={modelBusy}
-                    onClick={() => void handleSelectModel(model.name)}
-                    className={`flex min-h-11 w-full items-center gap-3 px-3.5 py-2 text-left text-[15px] transition-colors disabled:opacity-60 ${
-                      model.name === settings.model ? 'bg-[var(--bg-surface-soft)]' : 'hover:bg-[var(--bg-surface-soft)]'
-                    }`}
+                    className={`flex items-center ${model.name === settings.model ? 'bg-[var(--bg-surface-soft)]' : 'hover:bg-[var(--bg-surface-soft)]'}`}
                   >
-                    <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                    <span className="shrink-0 text-[13px] tabular-nums text-[var(--ink-muted)]">{modelMeta(model)}</span>
-                    <Check
-                      className={`h-4 w-4 shrink-0 text-[var(--accent)] ${model.name === settings.model ? '' : 'invisible'}`}
-                      strokeWidth={2}
-                    />
-                  </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={model.name === settings.model}
+                      disabled={modelBusy}
+                      onClick={() => void handleSelectModel(model.name)}
+                      className="flex min-h-11 min-w-0 flex-1 items-center gap-3 px-3.5 py-2 text-left text-[15px] transition-colors disabled:opacity-60"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{model.name}</span>
+                      <span className="shrink-0 text-[13px] tabular-nums text-[var(--ink-muted)]">{modelMeta(model)}</span>
+                      {!manage.canManage && (
+                        <Check
+                          className={`h-4 w-4 shrink-0 text-[var(--accent)] ${model.name === settings.model ? '' : 'invisible'}`}
+                          strokeWidth={2}
+                        />
+                      )}
+                    </button>
+                    {manage.canManage && model.name === settings.model && (
+                      <span className="grid h-11 w-11 shrink-0 place-items-center">
+                        <Check className="h-4 w-4 text-[var(--accent)]" strokeWidth={2} />
+                      </span>
+                    )}
+                    {manage.canManage && model.name !== settings.model && (removing === model.name ? (
+                      <span className="flex shrink-0 items-center pr-1.5 text-[13px] font-medium">
+                        <button type="button" disabled={modelBusy} onClick={() => void handleChangeModels('remove', model.name)} className="min-h-11 px-2 text-[var(--danger)] disabled:opacity-60">
+                          Remove
+                        </button>
+                        <button type="button" onClick={() => setRemoving(null)} className="min-h-11 px-2 text-[var(--ink-muted)]">
+                          Keep
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${model.name}`}
+                        title="Remove from this PC"
+                        disabled={modelBusy}
+                        onClick={() => setRemoving(model.name)}
+                        className="grid h-11 w-11 shrink-0 place-items-center text-[var(--ink-muted)] hover:text-[var(--danger)] disabled:opacity-60"
+                      >
+                        <Trash2 className="h-4 w-4" strokeWidth={1.6} />
+                      </button>
+                    ))}
+                  </div>
                 ))}
               </div>
             )}
@@ -556,13 +607,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               {modelFixed
                 ? 'This model is set in server/.env.'
                 : download
-                  ? `Downloading ${download.name}, ${download.percent}% done. Mochi tests it and switches to it by itself.`
+                  ? `Downloading ${download.name}, ${download.percent}% done. ${download.automatic ? 'Mochi tests it and switches to it by itself.' : 'You can go on using Mochi.'}`
                 : !modelsComplete
                   ? `Waiting for Ollama, so your other models can be listed. If this doesn't change, open the Ollama app on your PC.`
                   : models.length > 0
                     ? 'Every model installed in Ollama. The one you pick is used on all your devices.'
                     : 'Ollama is running, but no models are installed yet.'}
             </p>
+            {manage.canManage && (download && !download.automatic ? (
+              <button type="button" disabled={modelBusy} onClick={() => void handleChangeModels('cancel')} className="min-h-11 text-[15px] font-medium text-[var(--accent)] disabled:opacity-60">
+                Cancel download
+              </button>
+            ) : !download && (
+              <form
+                className="mt-3 flex items-center gap-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (newModel.trim()) void handleChangeModels('add', newModel);
+                }}
+              >
+                <input
+                  id="new-model-input"
+                  aria-label="Model to add"
+                  value={newModel}
+                  onChange={(e) => setNewModel(e.target.value)}
+                  placeholder="Add a model, like qwen3.5:9b"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-[var(--border-soft)] bg-transparent px-3.5 text-[16px] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] placeholder:text-[color-mix(in_srgb,var(--ink-muted)_60%,transparent)]"
+                />
+                <button type="submit" disabled={modelBusy || !newModel.trim()} className="min-h-11 shrink-0 rounded-xl px-3 text-[15px] font-medium text-[var(--accent)] disabled:opacity-50">
+                  Add
+                </button>
+              </form>
+            ))}
+            {manage.canManage && !download && (
+              <p className="mt-1.5 text-[13px] leading-5 text-[var(--ink-muted)]">
+                Find names on{' '}
+                <a href="https://ollama.com/search?c=tools" target="_blank" rel="noreferrer" className="underline">
+                  ollama.com
+                </a>
+                . Pick one that is smaller than your graphics memory.
+              </p>
+            )}
+            {manage.notice && !download && !modelError && (
+              <p role="status" className={`mt-1 text-[13px] ${manage.notice.ok ? 'text-[var(--ok)]' : 'text-[var(--danger)]'}`}>{manage.notice.message}</p>
+            )}
             {modelError && <p className="mt-1 text-[13px] text-[var(--danger)]">{modelError}</p>}
 
             <div className="mt-3.5 flex items-center justify-between gap-3">

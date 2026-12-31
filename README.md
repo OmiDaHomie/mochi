@@ -85,7 +85,7 @@ Or launch via PowerShell + Edge/Chrome app window:
 .\start-mochi.ps1
 ```
 
-To use another model, pull it with Ollama and choose it in **Settings → Model**. The choice counts for all your devices and is remembered until you change `MODEL` in `server/.env`.
+Add, choose and remove models in **Settings → Model**. Type a name from [ollama.com](https://ollama.com/search?c=tools) and Mochi downloads it. The model in use can't be removed, and models that run on Ollama's servers aren't offered, because your chats would leave the PC. The choice counts for all your devices and is remembered until you change `MODEL` in `server/.env`.
 
 ## Optional model: Loyal 6GB
 
@@ -100,7 +100,7 @@ npm.cmd run loyal -- --off   # switch back to the model you used before
 
 Loyal is not the default. If an older version of Mochi was using it, Mochi downloads `qwen3.5:9b` once, tests it and switches. You can still choose Loyal in **Settings → Model**.
 
-Mochi loads it when you start writing or talking, and frees the graphics memory after 5 minutes without a message. After the first load it keeps about 1 GB in `server/models/loyal/warm`, so later loads are quicker. That file holds only Mochi's fixed rules and tools, never your chats or memories. Set `LOYAL_IDLE_SECONDS` in `server/.env` to change that. If it doesn't start, look at `server/logs/loyal-engine.log`. To remove it, switch back and delete `server/models/loyal`.
+Mochi loads it when you start writing or talking, and frees the graphics memory after 5 minutes without a message. After the first load it keeps about 1 GB in `server/models/loyal/warm`, so later loads are quicker. That file holds only Mochi's fixed rules and tools, never your chats or memories. Set `LOYAL_IDLE_SECONDS` in `server/.env` to change that. If it doesn't start, look at `server/logs/loyal-engine.log`. To remove it, pick another model and press the bin next to Loyal in **Settings → Model**.
 
 The engine is built from source by `.github/workflows/loyal-engine.yml` and tested there with the real model on a processor. Graphics cards are not covered by that test.
 
@@ -161,7 +161,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **291** (`37` PWA and desktop + `237` server + `17` voice), plus **9** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **310** (`37` PWA and desktop + `256` server + `17` voice), plus **10** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 

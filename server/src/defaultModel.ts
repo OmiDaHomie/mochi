@@ -7,11 +7,12 @@ export const DEFAULT_MODEL = 'qwen3.5:9b';
 export const OLD_DEFAULT_MODEL = 'qwen3:14b';
 
 /** Downloads a model with Ollama. It carries on where an earlier try stopped. */
-export async function pullModel(ollamaUrl: string, model: string, onPercent: (percent: number) => void): Promise<void> {
+export async function pullModel(ollamaUrl: string, model: string, onPercent: (percent: number) => void, signal?: AbortSignal): Promise<void> {
   const res = await fetch(`${ollamaUrl}/api/pull`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, stream: true }),
+    signal,
   });
   if (!res.ok || !res.body) throw new Error(pullProblem(await res.text()));
   const parts = new Map<string, { total: number; completed: number }>();
@@ -39,6 +40,7 @@ export async function pullModel(ollamaUrl: string, model: string, onPercent: (pe
 }
 
 function pullProblem(text: string): string {
+  if (/file does not exist|not found|manifest unknown/i.test(text)) return 'There is no model with that name. Check the spelling on ollama.com.';
   if (/newer version/i.test(text)) return 'Ollama is too old for this model. Update the Ollama app.';
   if (/no space|not enough space/i.test(text)) return 'There is not enough free disk space.';
   return `Ollama said: ${text.slice(0, 200)}`;

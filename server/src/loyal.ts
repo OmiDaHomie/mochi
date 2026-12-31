@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { createServer, type AddressInfo } from 'node:net';
+import { rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { openAiChat, selectTools, type ChatFn, type ModelStatus } from './ollama.ts';
 
@@ -216,5 +217,12 @@ export function createLoyal(opts: LoyalOptions = {}) {
   const status = async (): Promise<ModelStatus> =>
     installed() ? { reachable: true, modelInstalled: true } : { reachable: false, modelInstalled: false, error: INSTALL_HINT };
 
-  return { chat, status, stop, ready, warm, loaded: () => child !== null, endpoint: () => ({ baseUrl, key }) };
+  /** Deletes the model, its engine and its saved state from the disk. */
+  const remove = async (): Promise<void> => {
+    stop();
+    // Windows keeps the files locked until the engine has really ended.
+    await rm(dirname(model), { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
+  };
+
+  return { chat, status, stop, ready, warm, remove, loaded: () => child !== null, endpoint: () => ({ baseUrl, key }) };
 }

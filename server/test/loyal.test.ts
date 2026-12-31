@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -61,6 +61,15 @@ function setup(engineSource = FAKE_ENGINE, opts: Partial<LoyalOptions> = {}) {
 const say = (content: string, tools = false) => ({ messages: [{ role: 'user' as const, content }], tools });
 
 describe('Loyal 6GB engine', () => {
+  it('is stopped and deleted when it is removed', async () => {
+    const { loyal, dir } = setup();
+    await loyal.chat(say('hi'));
+    expect((await loyal.status()).modelInstalled).toBe(true);
+    await loyal.remove();
+    expect(existsSync(dir)).toBe(false);
+    expect((await loyal.status()).modelInstalled).toBe(false);
+  });
+
   it('waits until the model is loaded, and starts once for messages that arrive together', async () => {
     const { loyal, starts } = setup();
     const replies = await Promise.all([loyal.chat(say('one')), loyal.chat(say('two'))]);

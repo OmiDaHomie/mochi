@@ -312,8 +312,12 @@ export async function stopAgentRun(url: string, token: string, runId: string): P
 export interface ServerModels {
   /** False while Ollama isn't answering, so some models may be missing. */
   ollamaUp?: boolean;
-  /** The default model, while Mochi is getting it. */
-  download?: { name: string; percent: number };
+  /** Whether models can be added and removed from here. */
+  canManage?: boolean;
+  /** `automatic` is Mochi getting its own default model. */
+  download?: { name: string; percent: number; automatic: boolean };
+  /** How the last download ended. */
+  notice?: { ok: boolean; message: string };
   model: string;
   /** True when server/.env decides, so there is nothing to pick. */
   fixed: boolean;
@@ -335,6 +339,17 @@ export async function setServerModel(url: string, token: string, model: string):
   if (res.ok) return;
   const body = (await res.json().catch(() => ({}))) as { error?: string };
   throw new Error(body.error ?? `Could not switch the model (HTTP ${res.status})`);
+}
+
+export async function changeServerModels(url: string, token: string, action: 'add' | 'remove' | 'cancel', name = ''): Promise<void> {
+  const res = await fetch(`${serverUrl(url)}/models/${action}`, {
+    method: 'POST',
+    headers: serverHeaders(token, true),
+    body: JSON.stringify({ name }),
+  });
+  if (res.ok) return;
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  throw new Error(body.error ?? `Could not change the models (HTTP ${res.status})`);
 }
 
 export interface ServerThreadSummary {

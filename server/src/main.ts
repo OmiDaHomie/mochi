@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { MOCHI_V3_SYSTEM_PROMPT } from './agent.ts';
 import { loadConfig } from './config.ts';
-import { answersAfterTool, DEFAULT_MODEL, OLD_DEFAULT_MODEL, pullModel, switchToDefault } from './defaultModel.ts';
+import { answersAfterTool, DEFAULT_MODEL, OLD_DEFAULT_MODEL, switchToDefault } from './defaultModel.ts';
 import { backUp, openDbOrRestore } from './backup.ts';
 import { startGameWatch } from './gameWatch.ts';
 import { getNotebookPath } from './notebook.ts';
@@ -11,6 +11,7 @@ import { updateLiveConfig } from './pc/overlayBus.ts';
 import { runPowerShell } from './pc/psWorker.ts';
 import { defaultSafetyConfig } from './pc/safety.ts';
 import { createLoyal, LOYAL_MODEL } from './loyal.ts';
+import { createModelStore } from './modelStore.ts';
 import { createPhoneAccess } from './phoneAccess.ts';
 import { startProactiveScheduler } from './proactive.ts';
 import { createReminder } from './reminders.ts';
@@ -49,8 +50,6 @@ const saved = settings.get();
 // Without MODEL, a pick made under the old default still counts.
 const sameDefault = saved.modelInsteadOf === envModel || (!process.env.MODEL && saved.modelInsteadOf === OLD_DEFAULT_MODEL);
 let model = (sameDefault && saved.model) || envModel;
-/** Percent done while the default model is being downloaded. */
-let downloading: number | null = null;
 const ollamaChatFn = ollamaChat(ollamaUrl, () => model);
 const setModel = (next: string) => {
   if (next === model) return;
@@ -64,6 +63,7 @@ const setModel = (next: string) => {
 };
 const installed = async (name: string) => (await ollamaStatus(ollamaUrl, name)).modelInstalled;
 const ollamaReady = async () => (await ollamaStatus(ollamaUrl, DEFAULT_MODEL)).reachable || (await startOllama(ollamaUrl));
+const modelStore = createModelStore({ ollamaUrl, ready: ollamaReady, current: () => model, special: { [LOYAL_MODEL]: loyal.remove } });
 
 /** Loyal 6GB is no longer the default. It keeps answering until its replacement is downloaded and tested. */
 async function replaceLoyal(): Promise<void> {
@@ -72,10 +72,7 @@ async function replaceLoyal(): Promise<void> {
       stillWanted: () => model === LOYAL_MODEL,
       ready: ollamaReady,
       installed: () => installed(DEFAULT_MODEL),
-      pull: async () => {
-        downloading = 0;
-        await pullModel(ollamaUrl, DEFAULT_MODEL, (percent) => (downloading = percent));
-      },
+      pull: () => modelStore.getAutomatically(DEFAULT_MODEL),
       works: () => using(() => answersAfterTool(ollamaChat(ollamaUrl, DEFAULT_MODEL))),
       use: () => setModel(DEFAULT_MODEL),
     });
@@ -85,8 +82,6 @@ async function replaceLoyal(): Promise<void> {
     const reason = (e as Error).message;
     console.error(`Could not switch to ${DEFAULT_MODEL}: ${reason}`);
     createReminder(db, { title: `Mochi still uses Loyal 6GB. ${reason} I'll try again next time Mochi starts.`, trigger_at: Date.now() });
-  } finally {
-    downloading = null;
   }
 }
 
@@ -133,7 +128,7 @@ const app = createApp(deps, {
     return model === LOYAL_MODEL ? loyal.status : undefined;
   },
   loyalStatus: loyal.status,
-  modelDownload: () => (downloading === null ? undefined : { name: DEFAULT_MODEL, percent: downloading }),
+  modelStore: isOpenAiCompatUrl(ollamaUrl) ? undefined : modelStore,
   settings,
   setModel,
   warmModel: () => using(() => (model === LOYAL_MODEL ? loyal.warm() : warmOllama(ollamaUrl, model))),

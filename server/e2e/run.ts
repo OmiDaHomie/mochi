@@ -21,17 +21,27 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR
 // ---- the stand-in model, which speaks Ollama's protocol
 let storyCut = false;
 let ollamaDown = false;
+const installedModels = [{ name: 'first:8b', size: 5e9 }, { name: 'second:4b', size: 3e9 }];
 const modelsUsed: string[] = [];
 const model = createServer(async (req, res) => {
   if (req.method === 'GET') {
     if (ollamaDown) return void res.writeHead(503).end();
-    res.end(JSON.stringify({ version: '0.0.0', models: [{ name: 'first:8b', size: 5e9 }, { name: 'second:4b', size: 3e9 }] }));
+    res.end(JSON.stringify({ version: '0.0.0', models: installedModels }));
     return;
   }
   let raw = '';
   for await (const chunk of req) raw += chunk;
   const body = JSON.parse(raw) as { model: string; messages?: Array<{ role: string; content: string }> };
-  if (!body.messages) return void res.end('{}'); // unloading a model
+  if (req.url === '/api/pull') {
+    for (let completed = 1; completed <= 4; completed++) {
+      res.write(`${JSON.stringify({ status: 'pulling', digest: 'a', total: 4, completed })}\n`);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    installedModels.push({ name: body.model, size: 2e9 });
+    return void res.end(`${JSON.stringify({ status: 'success' })}\n`);
+  }
+  if (req.url === '/api/delete') installedModels.splice(installedModels.findIndex((m) => m.name === body.model), 1);
+  if (!body.messages) return void res.end('{}'); // unloading or deleting a model
   modelsUsed.push(body.model);
   const line = (message: Record<string, unknown>, done = false) => res.write(`${JSON.stringify({ message: { role: 'assistant', content: '', ...message }, done })}\n`);
   const say = (...parts: string[]) => {
@@ -207,6 +217,22 @@ await step('the model picked in Settings is the one that answers', async () => {
   await send(page, 'Hello again');
   await page.getByText('Hello there.').nth(1).waitFor();
   assert.equal(modelsUsed.at(-1), 'second:4b');
+});
+
+await step('a model can be added and removed in Settings', async () => {
+  await tab(page, 'Settings');
+  await page.getByRole('button', { name: /^Model/ }).click();
+  await page.getByLabel('Model to add').fill('ollama pull third:2b');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByText('Downloading third:2b').waitFor();
+  await page.getByText('third:2b is ready').waitFor();
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await page.getByRole('radio', { name: /third:2b/ }).waitFor();
+  assert.equal(await page.getByLabel('Remove second:4b').count(), 0, 'the model in use has no remove button');
+  await page.getByLabel('Remove third:2b').click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.getByRole('radio', { name: /third:2b/ }).waitFor({ state: 'detached' });
+  assert.deepEqual(installedModels.map((m) => m.name), ['first:8b', 'second:4b']);
 });
 
 await step('a reply that breaks off keeps its text and says why', async () => {

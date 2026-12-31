@@ -17,6 +17,7 @@ import type { Config } from './config.ts';
 import { isNtfyConfigured } from './notifier.ts';
 import { listOllamaModels, ollamaStatus, startOllama, type ModelStatus } from './ollama.ts';
 import { LOYAL_BYTES, LOYAL_MODEL } from './loyal.ts';
+import { canUseTools, ModelStoreError, type ModelStore } from './modelStore.ts';
 import type { ProactiveDeps } from './proactive.ts';
 import { createReminder, deleteReminder, listReminders } from './reminders.ts';
 import { deleteRoutine, findRoutine, listRoutines, matchRoutineTrigger, runSavedRoutine } from './routines.ts';
@@ -137,7 +138,7 @@ export type AppConfig = Pick<Config, 'deviceToken' | 'corsOrigin' | 'ollamaUrl' 
   /** Set when something other than Ollama runs the model. */
   modelStatus?: () => Promise<ModelStatus>;
   loyalStatus?: () => Promise<ModelStatus>;
-  modelDownload?: () => { name: string; percent: number } | undefined;
+  modelStore?: ModelStore;
   settings?: SettingsStore;
   /** Changes the model for every reply from now on. */
   setModel?: (model: string) => void;
@@ -266,7 +267,7 @@ interface RouteCtx {
   phoneAccess?: PhoneAccess;
   modelStatus?: () => Promise<ModelStatus>;
   loyalStatus?: () => Promise<ModelStatus>;
-  modelDownload?: () => { name: string; percent: number } | undefined;
+  modelStore?: ModelStore;
   settings?: SettingsStore;
   /** Changes the model for every reply from now on. */
   setModel?: (model: string) => void;
@@ -747,7 +748,22 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
         ? [{ name: LOYAL_MODEL, sizeBytes: LOYAL_BYTES }, ...models]
         : models;
     const fixed = Boolean(config.modelStatus && !config.loyalStatus);
-    return json(res, 200, { model: config.model, fixed, models: allModels, ollamaUp, download: config.modelDownload?.() });
+    return json(res, 200, { model: config.model, fixed, models: allModels, ollamaUp, canManage: Boolean(config.modelStore) && !fixed, ...config.modelStore?.state() });
+  }
+  if (req.method === 'POST' && /^\/models\/(?:add|remove|cancel)$/.test(pathname)) {
+    const { name } = await readJson(req);
+    const store = config.modelStore;
+    if (!store) throw new HttpError(409, 'Mochi can only add and remove models with Ollama.');
+    if (pathname !== '/models/cancel' && (typeof name !== 'string' || !name.trim())) throw new HttpError(400, 'name is required');
+    try {
+      if (pathname === '/models/add') await store.add(name as string);
+      else if (pathname === '/models/remove') await store.remove(name as string);
+      else store.cancel();
+    } catch (e) {
+      if (e instanceof ModelStoreError) throw new HttpError(409, e.message);
+      throw e;
+    }
+    return json(res, 200, { ok: true });
   }
   if (req.method === 'POST' && pathname === '/model') {
     const body = await readJson(req);
@@ -762,6 +778,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
       }
     } else if (!(await ollamaStatus(config.ollamaUrl, model)).modelInstalled) {
       throw new HttpError(404, `${model} is not installed in Ollama.`);
+    } else if (!(await canUseTools(config.ollamaUrl, model))) {
+      throw new HttpError(409, `${model} can't use tools, so it doesn't work with Mochi.`);
     }
     config.setModel(model);
     return json(res, 200, { ok: true, model });
