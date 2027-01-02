@@ -124,7 +124,7 @@ async function ensureVoiceWorkerReady(): Promise<boolean> {
 
 export async function startManualVoiceRecording(): Promise<{ ok: boolean; recording?: boolean; error?: string }> {
   if (!(await ensureVoiceWorkerReady())) {
-    return { ok: false, error: 'Voice worker failed to initialize.' };
+    return { ok: false, error: "Voice isn't set up on this PC yet. In Mochi's folder, run: pip install -r voice/requirements.txt" };
   }
   const waitRec = new Promise<void>((r) => {
     const t = setTimeout(r, 3000);
@@ -158,6 +158,12 @@ export async function stopManualVoiceRecording(): Promise<VoiceListenResult> {
     voicePending = { resolve: resolvePromise, timer };
     voiceWorker!.stdin!.write('stop\n');
   });
+}
+
+/** Throws the recording away. Nothing in it is turned into text. */
+export function cancelManualVoiceRecording(): void {
+  voiceRecording = false;
+  voiceWorker?.stdin?.write('cancel\n');
 }
 
 export function isVoiceRecording(): boolean {

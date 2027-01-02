@@ -173,7 +173,7 @@ def emit_json(payload: dict[str, Any]) -> None:
 
 
 def run_worker(model_name: str = DEFAULT_WHISPER_MODEL) -> int:
-    """Persistent warm worker: loads Whisper once and serves `start` and `stop` over stdin."""
+    """Persistent warm worker: loads Whisper once and serves `start`, `stop` and `cancel` over stdin."""
     import threading
 
     import numpy as np
@@ -231,6 +231,14 @@ def run_worker(model_name: str = DEFAULT_WHISPER_MODEL) -> int:
             rec_thread = threading.Thread(target=_record_loop, daemon=True)
             rec_thread.start()
             print("MOCHI_RECORDING", flush=True)
+            continue
+        if cmd == "cancel":
+            # Thrown away without being listened to, and nothing is reported back.
+            rec_stop.set()
+            if rec_thread and rec_thread.is_alive():
+                rec_thread.join(timeout=2.0)
+            rec_thread = None
+            rec_chunks = []
             continue
         if cmd == "stop":
             if rec_thread and rec_thread.is_alive():

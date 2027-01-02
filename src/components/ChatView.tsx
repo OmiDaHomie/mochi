@@ -22,13 +22,13 @@ import { LiveCards, type NotebookEntry } from './LiveCards';
 import { isOnHomePc } from './PhoneSection';
 import { HomeStart } from './HomeStart';
 import { iconButton } from './ui';
+import { useTalk, type TalkState } from '../lib/useTalk';
 import type { WorkspaceTaskItem } from '../lib/workspaceClient';
 
 interface ChatViewProps {
   threadTitle: string;
   dueTasks: WorkspaceTaskItem[];
   isLive: boolean;
-  onLiveChange: (live: boolean) => void;
   messages: ChatMessage[];
   /** The messages are still on their way from the PC. */
   loading: boolean;
@@ -88,11 +88,16 @@ const STATUS: Record<MascotState, string> = {
   offline: 'Home PC offline',
 };
 
+const TALK: Record<Exclude<TalkState, 'off'>, string> = {
+  starting: 'Turning on the microphone',
+  listening: 'Listening',
+  writing: 'Writing down what you said',
+};
+
 export const ChatView: React.FC<ChatViewProps> = ({
   threadTitle,
   dueTasks,
   isLive,
-  onLiveChange,
   messages,
   loading,
   settings,
@@ -119,7 +124,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [imagineMode, setImagineMode] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
-  const [liveBusy, setLiveBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const listEndRef = useRef<HTMLDivElement | null>(null);
@@ -179,50 +183,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
     e.target.value = '';
   };
 
-  const handleToggleLive = async () => {
-    if (liveBusy) return;
-    const base = (settings.agentServerUrl?.trim() || window.location.origin).replace(/\/+$/, '');
-    const nextActive = !isLive;
-    setLiveBusy(true);
-    try {
-      const res = await fetch(`${base}/pc/live/toggle`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(settings.deviceToken?.trim()
-            ? { Authorization: `Bearer ${settings.deviceToken.trim()}` }
-            : {}),
-        },
-        body: JSON.stringify({ active: nextActive }),
-      });
-
-      const rawText = await res.text();
-      let data: { ok?: boolean; active?: boolean; error?: string } = {};
-      try {
-        data = rawText ? (JSON.parse(rawText) as typeof data) : {};
-      } catch {
-        data = {};
-      }
-
-      if (!res.ok) {
-        const detail = data.error || rawText.trim() || res.statusText || 'Request failed';
-        showToast(detail, 4200);
-        return;
-      }
-
-      const activeNow = Boolean(data.active);
-      onLiveChange(activeNow);
-      showToast(
-        activeNow ? 'Mochi is listening. Use the top bar or Alt+Space' : 'Mochi stopped listening',
-        3600
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Network error';
-      showToast(`Could not toggle Mochi Live (${msg}).`, 4200);
-    } finally {
-      setLiveBusy(false);
-    }
-  };
+  const talk = useTalk({
+    url: settings.agentServerUrl,
+    token: settings.deviceToken,
+    onWords: (text) => onSendMessage(text, undefined, imagineMode),
+    onProblem: (message) => showToast(message, 6000),
+  });
+  const talking = talk.state !== 'off';
+  const { cancel: cancelTalk } = talk;
+  useEffect(() => {
+    if (!talking) return;
+    if (killSwitchActive) return cancelTalk();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cancelTalk();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [talking, killSwitchActive, cancelTalk]);
 
   useEffect(() => {
     if (!addOpen) return;
@@ -240,11 +217,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // It listens through the PC's own microphone, so it makes no sense from a phone.
   const canTalk = settings.useAgentServer && isOnHomePc();
   const canSend = input.trim().length > 0 || attachedImages.length > 0;
-  const mood: MascotState = isLive ? 'listening' : mascotState;
+  const mood: MascotState = isLive || talk.state === 'listening' ? 'listening' : mascotState;
   const isNewChat = !loading && !messages.some((m) => m.role === 'user');
   const busy = isStreaming || isGeneratingImage || isLive || mascotState === 'approval';
   const waiting = isWaking ? 'Waking up' : STATUS.thinking;
-  const status = isStreaming && mood === 'typing' ? waiting : STATUS[mood];
+  const status = talk.state !== 'off' ? TALK[talk.state] : isStreaming && mood === 'typing' ? waiting : STATUS[mood];
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -459,7 +436,27 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           </div>
         )}
-        <form
+        {talk.state !== 'off' ? (
+          <div role="group" aria-label="Talking to Mochi" className="flex h-14 items-center gap-1 rounded-2xl border border-[var(--accent)] bg-[var(--bg-surface)] pl-4 pr-1.5">
+            <span aria-hidden="true" className={`talk-bars ${talk.state === 'listening' ? '' : 'talk-bars-still'}`}>
+              {Array.from({ length: 7 }, (_, i) => <i key={i} />)}
+            </span>
+            <span className="min-w-0 flex-1 truncate pl-3 text-[16px] text-[var(--ink-muted)]">{TALK[talk.state]}</span>
+            <button type="button" onClick={talk.cancel} aria-label="Cancel, don't send" title="Cancel (Esc)" className={iconButton}>
+              <X className="h-5 w-5" strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              autoFocus
+              aria-disabled={talk.state !== 'listening'}
+              onClick={() => talk.state === 'listening' && void talk.send()}
+              aria-label="Send what I said"
+              className={`${sendButton} ${talk.state === 'listening' ? '' : 'opacity-60'}`}
+            >
+              <ArrowUp className="h-5 w-5" strokeWidth={2} />
+            </button>
+          </div>
+        ) : <form
           onSubmit={handleSubmit}
           className="flex h-14 items-center gap-1 rounded-2xl border border-[var(--border-soft)] bg-[var(--bg-surface)] px-1.5 focus-within:border-[var(--ink-muted)]"
         >
@@ -520,17 +517,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
           ) : (
             <button
               type="button"
-              disabled={liveBusy}
-              onClick={() => void handleToggleLive()}
-              aria-label={isLive ? 'Stop talking to Mochi' : 'Talk to Mochi'}
-              aria-pressed={isLive}
-              title={isLive ? 'Stop listening (Alt+Space)' : 'Talk to Mochi (Alt+Space)'}
-              className={isLive ? sendButton : iconButton}
+              onClick={() => void talk.start()}
+              aria-label="Talk to Mochi"
+              title="Talk to Mochi"
+              className={iconButton}
             >
               <AudioLines className="h-5 w-5" strokeWidth={1.8} />
             </button>
           )}
-        </form>
+        </form>}
       </div>
     </div>
   );

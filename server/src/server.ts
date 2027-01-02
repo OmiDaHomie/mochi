@@ -54,7 +54,7 @@ import {
 import { createPlatformAdapter } from './pc/windows.ts';
 import { homeNetworkAddresses, type PhoneAccess } from './phoneAccess.ts';
 import { createUpdater, type Updater } from './updater.ts';
-import { isVoiceRecording, startManualVoiceRecording, stopManualVoiceRecording } from './voiceWorker.ts';
+import { cancelManualVoiceRecording, isVoiceRecording, startManualVoiceRecording, stopManualVoiceRecording } from './voiceWorker.ts';
 
 /** 1000 characters take about a minute to say. This only ends a voice that hangs. */
 export const SPEAK_TIMEOUT_MS = 180_000;
@@ -255,6 +255,7 @@ function isPcOnlyRoute(method: string, pathname: string): boolean {
       '/pc/live/toggle',
       '/pc/voice/start',
       '/pc/voice/stop',
+      '/pc/voice/cancel',
       '/auth/google/credentials',
       '/update/check',
       '/update/apply',
@@ -405,8 +406,16 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
   }
   if (req.method === 'POST' && pathname === '/pc/voice/start') {
     void config.warmModel?.();
+    // Otherwise the microphone hears Mochi reading the last reply.
+    const live = getLiveRuntime();
+    live.activeTtsCancel?.();
+    live.activeTtsCancel = null;
     const started = await startManualVoiceRecording();
     return json(res, started.ok ? 200 : 500, started);
+  }
+  if (req.method === 'POST' && pathname === '/pc/voice/cancel') {
+    cancelManualVoiceRecording();
+    return json(res, 200, { ok: true });
   }
   if (req.method === 'POST' && pathname === '/pc/voice/stop') {
     const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
@@ -415,6 +424,8 @@ async function route(req: IncomingMessage, res: ServerResponse, deps: ProactiveD
       return json(res, 200, { ok: false, error: listenRes.error || 'No speech detected.' });
     }
     const text = listenRes.text.trim();
+    // The chat sends the words itself, so they are in the conversation like anything typed.
+    if (body.textOnly) return json(res, 200, { ok: true, mode: 'chat', text });
     const answer = body.hasPendingApproval ? spokenAnswer(text) : null;
     if (answer !== null) return json(res, 200, { ok: true, mode: 'approval', approve: answer, text });
     const matchedRoutine = matchRoutineTrigger(deps.db, text);

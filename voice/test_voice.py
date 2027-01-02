@@ -237,6 +237,63 @@ class TestWindowsAudioPlatformSafety(unittest.TestCase):
 
 
 class TestTranscribeOnce(unittest.TestCase):
+    def test_a_cancelled_recording_is_thrown_away(self) -> None:
+        import contextlib
+        import io
+        import time
+        import types
+        from unittest import mock
+
+        import transcribe_once
+
+        heard: list[object] = []
+
+        class Frame:
+            def reshape(self, _shape: int) -> "Frame":
+                return self
+
+            def copy(self) -> "Frame":
+                return self
+
+        class Stream:
+            def __enter__(self) -> "Stream":
+                return self
+
+            def __exit__(self, *_exc: object) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+            def read(self, _frames: int) -> tuple[Frame, bool]:
+                time.sleep(0.01)
+                return Frame(), False
+
+        class Model:
+            def __init__(self, *_args: object, **_kwargs: object) -> None:
+                pass
+
+            def transcribe(self, audio: object, **_kwargs: object) -> None:
+                heard.append(audio)
+
+        def commands():
+            yield "start\n"
+            time.sleep(0.1)
+            yield "cancel\n"
+            yield "stop\n"
+
+        modules = {
+            "numpy": types.SimpleNamespace(),
+            "sounddevice": types.SimpleNamespace(InputStream=lambda **_kwargs: Stream()),
+            "faster_whisper": types.SimpleNamespace(WhisperModel=Model),
+        }
+        out = io.StringIO()
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(sys, "stdin", commands()), contextlib.redirect_stdout(out):
+            self.assertEqual(transcribe_once.run_worker(), 0)
+        self.assertEqual(heard, [])
+        self.assertEqual(out.getvalue().count("MOCHI_JSON:"), 1)
+        self.assertIn("Nothing recorded", out.getvalue())
+
     def test_transcribe_audio_strips_wake_word_and_uses_vad_false(self) -> None:
         calls: list[dict[str, object]] = []
 

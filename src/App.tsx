@@ -846,7 +846,6 @@ export default function App() {
                   threadTitle={activeThread?.title ?? ''}
                   dueTasks={dueNow(wsTasks)}
                   isLive={isLive}
-                  onLiveChange={setIsLive}
                   loading={Boolean(activeThread?.unloaded)}
                   messages={activeThread?.messages ?? []}
                   settings={settings}

@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -76,6 +76,23 @@ const model = createServer(async (req, res) => {
 });
 await new Promise<void>((r) => model.listen(0, '127.0.0.1', r));
 
+/** Stands in for the recorder, which needs a microphone. Writes down what it was told to do. */
+const recorder = join(dir, 'recorder');
+const recorderLog = join(dir, 'recorder.log');
+writeFileSync(
+  recorder,
+  `#!${process.execPath}
+const { appendFileSync } = require('node:fs');
+console.log('MOCHI_READY');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  appendFileSync(${JSON.stringify(recorderLog)}, line + ' ');
+  if (line === 'start') console.log('MOCHI_RECORDING');
+  if (line === 'stop') console.log('MOCHI_JSON:' + JSON.stringify({ ok: true, text: 'Say two lines please' }));
+});
+`,
+  { mode: 0o755 },
+);
+
 let server: ChildProcess | undefined;
 async function startServer() {
   server = spawn(process.execPath, [resolve(import.meta.dirname, '../node_modules/tsx/dist/cli.mjs'), 'src/main.ts'], {
@@ -92,6 +109,7 @@ async function startServer() {
       MODEL: 'first:8b',
       MORNING_BRIEFING: '0',
       VOICE_PREWARM: '0',
+      PYTHON: recorder,
       NTFY_TOPIC: '',
       TELEGRAM_BOT_TOKEN: '',
       TLS_CERT: '',
@@ -233,6 +251,24 @@ await step('a model can be added and removed in Settings', async () => {
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await page.getByRole('radio', { name: /third:2b/ }).waitFor({ state: 'detached' });
   assert.deepEqual(installedModels.map((m) => m.name), ['first:8b', 'second:4b']);
+});
+
+await step('one press records, the next one sends, and cancelling sends nothing', async () => {
+  await tab(page, 'New chat');
+  const talk = page.getByRole('button', { name: 'Talk to Mochi' });
+  const box = page.getByRole('group', { name: 'Talking to Mochi' });
+  await talk.click();
+  await box.getByText('Listening').waitFor();
+  if (process.env.SHOT_TALK) await page.screenshot({ path: process.env.SHOT_TALK });
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'detached' });
+  assert.equal(await page.getByText('Say two lines please').count(), 0);
+  await talk.click();
+  await box.getByText('Listening').waitFor();
+  await page.keyboard.press('Enter'); // the send button has the focus
+  await page.getByText('Say two lines please').first().waitFor();
+  await page.getByText('Second.').waitFor();
+  assert.equal(readFileSync(recorderLog, 'utf8').trim(), 'start cancel start stop');
 });
 
 await step('a reply that breaks off keeps its text and says why', async () => {

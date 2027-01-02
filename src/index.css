@@ -250,7 +250,39 @@
   }
 }
 
+.talk-bars {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+}
+.talk-bars i {
+  width: 4px;
+  height: 22px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: scaleY(0.3);
+  animation: talk-bar 0.9s ease-in-out infinite alternate;
+}
+.talk-bars i:nth-child(2n) {
+  animation-delay: -0.3s;
+}
+.talk-bars i:nth-child(3n) {
+  animation-delay: -0.6s;
+}
+.talk-bars-still i {
+  animation: none;
+}
+@keyframes talk-bar {
+  to {
+    transform: scaleY(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .talk-bars i {
+    animation: none;
+  }
   .mochi-sprite {
     animation: none;
   }

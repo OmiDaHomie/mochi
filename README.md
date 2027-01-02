@@ -30,6 +30,7 @@ Mochi Live lets you control a second monitor (browser, guides, music, notes) by 
 
 - **`Alt+Space`** — Toggle Mochi Live bar (uses non-focus-stealing `showInactive()` when parked on Monitor 2).
 - **`Alt+Shift+M`** — Cycle target monitor (`M1` ↔ `M2`) for both the Live Bar and Mochi's Playwright browser (persisted in **Settings → Window & Monitor Placement**).
+- **The sound wave button in the chat** — Press and speak, press again to send, `Esc` to cancel. Your words appear as a normal message. A recording sends itself after about a minute.
 - **`PageDown`** *(or `Alt+Shift+V`)* — Toggle local `faster-whisper` voice capture on/off from any fullscreen game.
 - **`Ctrl+Shift+K`** *(or double-`Esc`)* — Instant Kill Switch + clear screen annotations.
 - **`Ctrl+K`** — Quick-jump Command Palette (tabs, notes, tasks, saved routines, Live Bar toggle).
@@ -161,7 +162,7 @@ python -m unittest voice/test_voice.py
 node server/node_modules/tsx/dist/cli.mjs server/scripts/live-eval.ts
 ```
 
-Automated tests: **326** (`37` PWA and desktop + `272` server + `17` voice), plus **10** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
+Automated tests: **327** (`37` PWA and desktop + `272` server + `18` voice), plus **11** browser steps and **9** `live-eval` scenarios. CI also runs the server tests on Windows, including one that types into real windows, and lints the whole repository (`npm.cmd run lint`).
 
 ## Roadmap
 
