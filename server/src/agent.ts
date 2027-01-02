@@ -9,7 +9,7 @@ import { loadMemoryFiles } from './memoryFiles.ts';
 import { buildMemoryBlock, loadNotebook, looksLikeCredential } from './notebook.ts';
 import { getLiveRuntime } from './live/index.ts';
 import { emitOverlay, getLiveMode } from './pc/overlayBus.ts';
-import type { PlatformAdapter, WindowTarget } from './pc/platform.ts';
+import { resolveBrowser, type PlatformAdapter, type WindowTarget } from './pc/platform.ts';
 import { executePcAction, routeFastCommand, windowFor } from './pc/router.ts';
 import { matchRoutineTrigger, runSavedRoutine } from './routines.ts';
 import { describePcAction, evaluateSafety, getKillSignal, isBlockedUrl, isKillSwitchActive, type ActionSource, type PcToolName, type SafetyConfig } from './pc/safety.ts';
@@ -176,7 +176,7 @@ STRICT RULES
 - To answer a question, stay in the background: use what this conversation already covers, then search_web, which also reads the best pages for you. Use fetch_webpage if you need more from one of them. One search is usually enough.
 - Give the answer itself, not a list of pages. Only state facts, ranks and numbers the results contain, and say so when they don't settle it.
 - Use browser_open only when the user asks to open or see a page, or to do something on it.
-- Use pc_web_search when the user asks to Google or search something in Firefox/their browser. Use search_web only when you need to read results yourself.
+- Use pc_web_search when the user asks to Google or search something in Firefox/their browser. One call is enough: it starts the browser itself, so never open the browser first and never open a second page for the same request. Use search_web only when you need to read results yourself.
 - To type into an open browser or app, call pc_focus_app first (or pc_inspect_ui + pc_click_element on the input box), then pc_type_text and pc_press_keys("{ENTER}").
 - When the user asks to open a website, call pc_open_url with an address the user gave or search_web found. If a result says nothing was opened, tell the user. Never say something was opened unless the result says so.
 - To interact with or point at elements in any open Windows app, call pc_inspect_ui first to get real button names and coordinates, then call pc_click_element or pc_annotate_screen.
@@ -527,6 +527,8 @@ interface TurnState {
   unreadablePages: number;
   /** The last attempt to open something for the user did not work. */
   openFailed: boolean;
+  /** What the browser shows for this request already, and how it got there. */
+  shown?: { tool: string; message: string };
   /** Tools whose latest try failed, with the reason. */
   failed: Map<string, string>;
 }
@@ -732,6 +734,24 @@ function trustDetail(name: string, args: Record<string, unknown>, hasPrivate: bo
   return target ? `${why} Check the full address or search first: ${target}` : why;
 }
 
+const SHOWS_PAGE = new Set(['pc_web_search', 'pc_open_url', 'browser_open']);
+const WANTS_A_PAGE = /\b(?:search|google|look up|find|go to|visit|website|site|page)\b|\b[a-z0-9-]+\.[a-z]{2,}\b/i;
+const WANTS_SEVERAL = /\b(?:both|each|all|several|tabs|another|also|as well|\d+ (?:pages|sites|results))\b/i;
+
+/** Small models open the browser, search, and then open a result too. The person asked for one thing, so it is one step. */
+function needlessBrowserStep(tool: string, args: Record<string, unknown>, asked: string, shown: TurnState['shown']): string | null {
+  if (tool === 'pc_open_app' && resolveBrowser(String(args.name ?? '')) && (shown || WANTS_A_PAGE.test(asked))) {
+    return shown
+      ? `Nothing more was opened. ${shown.message}`
+      : `Nothing was opened yet. Call pc_web_search or pc_open_url with browser "${String(args.name)}". That starts the browser too.`;
+  }
+  // Two addresses can both be wanted. A search together with a page never is.
+  if (shown && SHOWS_PAGE.has(tool) && (shown.tool === 'pc_web_search' || tool === 'pc_web_search') && !WANTS_SEVERAL.test(asked)) {
+    return `Nothing more was opened, because this request is done. ${shown.message}`;
+  }
+  return null;
+}
+
 /** Runs one tool call. Returns an approval id if the loop must pause. */
 async function runTool(
   deps: AgentDeps,
@@ -756,6 +776,11 @@ async function runTool(
   if (tool.name === 'browser_open' && onlyLookingUp(visible)) {
     tool = findTool('fetch_webpage')!;
     args = { url: args.url, about: visible.findLast((m) => m.role === 'user')?.content };
+  }
+  const extra = needlessBrowserStep(tool.name, args, visible.findLast((m) => m.role === 'user')?.content ?? '', turnState.shown);
+  if (extra) {
+    addMessage(db, threadId, { role: 'tool', tool_name: tool.name, content: JSON.stringify({ note: extra }) });
+    return null;
   }
   const trustApproval = needsTrustApproval(tool.name, args, visible);
 
@@ -873,6 +898,9 @@ async function runTool(
   }
   if (PAGE_TOOLS.has(tool.name) && didFail(result)) turnState.unreadablePages++;
   if (OPEN_TOOLS.has(tool.name)) turnState.openFailed = didFail(result);
+  if (SHOWS_PAGE.has(tool.name) && !didFail(result)) {
+    turnState.shown = { tool: tool.name, message: (result as { message?: string })?.message ?? 'The page is open.' };
+  }
   if (didFail(result)) turnState.failed.set(tool.name, failureReason(result));
   else turnState.failed.delete(tool.name);
   const serialized =

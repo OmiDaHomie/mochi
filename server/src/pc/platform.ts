@@ -22,8 +22,9 @@ export interface PlatformAdapter {
   openApp(name: string): Promise<{ ok: boolean; resolved: string; message: string }>;
   closeApp(name: string): Promise<{ ok: boolean; resolved: string; message: string }>;
   focusApp(name: string): Promise<{ ok: boolean; resolved: string; message: string }>;
-  openUrl(url: string): Promise<{ ok: boolean; url: string; message: string }>;
-  webSearch(query: string): Promise<{ ok: boolean; url: string; message: string }>;
+  /** In the default browser, unless one is named. Starts the browser with the page if it isn't open. */
+  openUrl(url: string, browser?: string): Promise<{ ok: boolean; url: string; message: string }>;
+  webSearch(query: string, browser?: string): Promise<{ ok: boolean; url: string; message: string }>;
   typeText(text: string): Promise<{ ok: boolean; message: string }>;
   pressKeys(keys: string): Promise<{ ok: boolean; message: string }>;
   click(x: number, y: number): Promise<{ ok: boolean; message: string }>;
@@ -57,6 +58,21 @@ export const APP_CATALOG: Record<string, AppSpec> = {
   discord: { friendly: 'Discord', winLaunch: 'Discord', winProcess: 'Discord', macApp: 'Discord' },
   slack: { friendly: 'Slack', winLaunch: 'slack', winProcess: 'slack', macApp: 'Slack' },
 };
+
+/** What Windows starts for each browser. */
+const BROWSERS: Record<string, { friendly: string; winLaunch: string }> = {
+  firefox: { friendly: 'Firefox', winLaunch: 'firefox' },
+  chrome: { friendly: 'Chrome', winLaunch: 'chrome' },
+  edge: { friendly: 'Edge', winLaunch: 'msedge' },
+  opera: { friendly: 'Opera', winLaunch: 'opera' },
+  brave: { friendly: 'Brave', winLaunch: 'brave' },
+};
+
+/** The browser someone named. Undefined for "my browser", which means the default one. */
+export function resolveBrowser(raw?: string): { friendly: string; winLaunch: string } | undefined {
+  const name = Object.keys(BROWSERS).find((b) => new RegExp(`\\b${b}\\b`, 'i').test(raw ?? ''));
+  return name ? BROWSERS[name] : undefined;
+}
 
 const ALIAS_MAP: Record<string, string> = {
   'google chrome': 'chrome',

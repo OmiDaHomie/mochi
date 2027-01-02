@@ -645,8 +645,17 @@ function pcTools(): Tool[] {
     pcTool('open_app', 'Open a desktop application on the home PC.', { name: { type: 'string', description: 'App name' } }, ['name']),
     pcTool('close_app', 'Close a running desktop application.', { name: { type: 'string', description: 'App name' } }, ['name']),
     pcTool('focus_app', 'Bring a running desktop application to the foreground.', { name: { type: 'string', description: 'App name' } }, ['name']),
-    pcTool('open_url', "Open a URL in the user's OWN default desktop browser (where they are already signed in, e.g. Gmail, YouTube). Use this whenever the user asks to open a website.", { url: { type: 'string', description: 'URL to open' } }, ['url']),
-    pcTool('web_search', 'Open a web search in the default desktop browser.', { query: { type: 'string', description: 'Search query' } }, ['query']),
+    pcTool('open_url', "Open a URL in the user's OWN default desktop browser (where they are already signed in, e.g. Gmail, YouTube). Use this whenever the user asks to open a website. It starts the browser too.", { url: { type: 'string', description: 'URL to open' }, browser: { type: 'string', description: 'Only if the user named one, such as firefox' } }, ['url']),
+    pcTool(
+      'web_search',
+      'Search in the browser on the screen. One call does everything: it also starts the browser, and with site it opens the best page there directly.',
+      {
+        query: { type: 'string', description: 'Search query, without the browser or site' },
+        browser: { type: 'string', description: 'Only if the user named one, such as firefox' },
+        site: { type: 'string', description: 'Only if the user prefers a site, such as reddit' },
+      },
+      ['query'],
+    ),
     pcTool('type_text', 'Type text into the currently focused desktop window.', { text: { type: 'string', description: 'Text to type' } }, ['text']),
     pcTool('press_keys', 'Send a key combination in SendKeys syntax: ^ is Ctrl, % is Alt, + is Shift, named keys go in braces.', { keys: { type: 'string', description: 'e.g. "^c" (Ctrl+C), "%{TAB}" (Alt+Tab), "{ENTER}"' } }, ['keys']),
     pcTool(

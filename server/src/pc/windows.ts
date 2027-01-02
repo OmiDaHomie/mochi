@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
-import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult, type WindowTarget } from './platform.ts';
+import { resolveAppSpec, type MediaAction, type PlatformAdapter, type SystemInfoResult, type WindowTarget, resolveBrowser } from './platform.ts';
 import { runPowerShell } from './psWorker.ts';
 import { getKillSignal, isBlockedKeyCombo, isBlockedTarget } from './safety.ts';
 
@@ -128,16 +128,33 @@ if ($p) { Write-Output $p.MainWindowHandle }
     return { ok: true, resolved: spec.friendly, message: `${spec.friendly} is in front now.` };
   }
 
-  async openUrl(rawUrl: string) {
+  async openUrl(rawUrl: string, browser?: string) {
     const url = normalizeSafeUrl(rawUrl);
-    await runPs('Start-Process -FilePath $env:MOCHI_URL', { MOCHI_URL: url });
-    return { ok: true, url, message: `Opened ${url}.` };
+    return { ok: true, url, message: `Opened ${url}${await this.showInBrowser(url, browser)}.` };
   }
 
-  async webSearch(query: string) {
+  async webSearch(query: string, browser?: string) {
     const url = `https://www.google.com/search?q=${encodeURIComponent(query.trim())}`;
-    await runPs('Start-Process -FilePath $env:MOCHI_URL', { MOCHI_URL: url });
-    return { ok: true, url, message: `Searched for "${query.trim()}".` };
+    return { ok: true, url, message: `Searched for "${query.trim()}"${await this.showInBrowser(url, browser)}.` };
+  }
+
+  /** One step, whether or not the browser is already open. Returns where it went, for the message. */
+  private async showInBrowser(url: string, browser?: string): Promise<string> {
+    const named = resolveBrowser(browser);
+    const script = `
+if ($env:MOCHI_BROWSER) {
+  try {
+    Start-Process -FilePath $env:MOCHI_BROWSER -ArgumentList $env:MOCHI_URL
+    Write-Output 'named'
+    return
+  } catch {}
+}
+Start-Process -FilePath $env:MOCHI_URL`;
+    // As an argument the address must stay in one piece.
+    const safe = url.replace(/["'\s]/g, (c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+    const out = await runPs(script, { MOCHI_URL: safe, MOCHI_BROWSER: named?.winLaunch ?? '' });
+    if (!named) return '';
+    return out.endsWith('named') ? ` in ${named.friendly}` : ` in your default browser, because ${named.friendly} didn't start`;
   }
 
   async typingTarget(): Promise<WindowTarget | null> {

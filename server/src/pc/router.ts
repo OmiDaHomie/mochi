@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type { MediaAction, PlatformAdapter, WindowTarget } from './platform.ts';
-import { APP_CATALOG, normalizeAppKey } from './platform.ts';
+import { findOnSite, parseBrowserSearch } from './browserSearch.ts';
+import { APP_CATALOG, normalizeAppKey, resolveBrowser } from './platform.ts';
 import { emitOverlay } from './overlayBus.ts';
 import {
   appendAuditLog,
@@ -43,13 +44,8 @@ export function routeFastCommand(rawInput: string): RoutedCommand | null {
   if (!text) return null;
   const lower = text.toLowerCase();
 
-  // Direct browser search: "google X", "open firefox and google X", "can you google X on firefox"
-  const browserSearchMatch = text.match(
-    /^(?:(?:please|okay|ok|can you|could you)\s+)*(?:now\s+)?(?:(?:open|launch)\s+(?:firefox|chrome|edge|browser)\s+and\s+)?(?:search(?:\s+the\s+web)?\s+for|google|look up)\s+(.+?)(?:\s+(?:on|in)\s+(?:firefox|chrome|edge|the browser|my browser|browser))?$/i,
-  );
-  if (browserSearchMatch) {
-    return { tool: 'web_search', args: { query: browserSearchMatch[1].trim() } };
-  }
+  const search = parseBrowserSearch(text);
+  if (search) return { tool: 'web_search', args: { ...search } };
 
   // Let other multi-step compound commands ("open notepad and ...") fall through to the LLM
   if (/\b(?:and|then)\b/i.test(lower)) return null;
@@ -94,12 +90,6 @@ export function routeFastCommand(rawInput: string): RoutedCommand | null {
     return { tool: 'media_control', args: { action: 'mute' } };
   }
 
-  // Search
-  const searchMatch = text.match(/^(?:search(?:\s+the\s+web)?\s+for|google|look up)\s+(.+)$/i);
-  if (searchMatch) {
-    return { tool: 'web_search', args: { query: searchMatch[1].trim() } };
-  }
-
 const CONVERSATION_WORDS = /\b(?:a|an|the|about|for|with|to|in|on|my|your|our|discussion|conversation|door|loop|mind|eyes|question|ticket|issue|tab)\b/i;
 
 function looksLikeAppTarget(raw: string): boolean {
@@ -128,6 +118,10 @@ function looksLikeAppTarget(raw: string): boolean {
   const openMatch = text.match(/^(?:open|launch|start)\s+(.+)$/i);
   if (openMatch) {
     const target = openMatch[1].trim();
+    const inBrowser = target.match(/^(\S+)\s+(?:in|on|with|using)\s+(.+)$/i);
+    if (inBrowser && DOMAIN_LIKE.test(inBrowser[1]) && resolveBrowser(inBrowser[2])) {
+      return { tool: 'open_url', args: { url: inBrowser[1], browser: inBrowser[2] } };
+    }
     if (DOMAIN_LIKE.test(target)) {
       return { tool: 'open_url', args: { url: target } };
     }
@@ -278,6 +272,7 @@ export async function executePcAction(params: {
     let data: unknown;
     let message = 'Done.';
     const { adapter, tool, args } = params;
+    const browserArg = typeof args.browser === 'string' && args.browser ? args.browser : undefined;
 
     await goToTarget(tool, adapter, target, (params.config ?? defaultSafetyConfig()).blockedApps);
 
@@ -307,15 +302,22 @@ export async function executePcAction(params: {
         break;
       }
       case 'open_url': {
-        const r = await adapter.openUrl(String(args.url ?? ''));
+        const r = await adapter.openUrl(String(args.url ?? ''), browserArg);
         data = r;
         message = r.message;
         break;
       }
       case 'web_search': {
-        const r = await adapter.webSearch(String(args.query ?? ''));
+        const query = String(args.query ?? '').trim();
+        const site = typeof args.site === 'string' ? args.site.trim() : '';
+        // Looked up first, so only the page they want opens and not a list of results as well.
+        const page = site ? await findOnSite(query, site, params.config) : null;
+        if (isKillSwitchActive()) throw new Error('Stopped.');
+        const r = page
+          ? await adapter.openUrl(page.url, browserArg)
+          : await adapter.webSearch(site ? `${query} ${site}` : query, browserArg);
         data = r;
-        message = r.message;
+        message = page ? `Opened "${page.title}" on ${new URL(page.url).hostname.replace(/^www\./, '')}.` : r.message;
         break;
       }
       case 'type_text': {
